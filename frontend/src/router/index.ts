@@ -110,6 +110,11 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
+          path: "customer-insights",
+          name: "customerInsights",
+          component: () => import("../views/customer-insights/CustomerInsights.vue"),
+        },
+        {
           path: "knowledge-bases",
           name: "knowledgeBaseList",
           component: () => import("../views/knowledge/KnowledgeBaseList.vue"),
