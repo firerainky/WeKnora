@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { matchSpreadsheetSourceRows, spreadsheetScopeCovered } from './spreadsheetSource'
+
+test('repeated whole-cell values can locate one explicitly cited report row', () => {
+  const rows = [
+    { number: 2, cells: ['同一客户 ', '同一客户 '] },
+    { number: 3, cells: ['同一客户', '其他客户'] },
+  ]
+  const locator = { type: 'sheet', mapping: 'exact', sheet: '营业报告', row_start: 2, row_end: 2, quote: '同一客户' }
+  assert.deepEqual(matchSpreadsheetSourceRows(locator, rows), [rows[0]])
+  assert.deepEqual(matchSpreadsheetSourceRows({ ...locator, row_end: 3 }, rows), [])
+})
 import type { SourceLocateRequest, SourceLocator } from './sourceLocator'
 
 const rows = [

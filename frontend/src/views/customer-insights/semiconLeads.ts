@@ -80,19 +80,3 @@ export function readSemiconLeads(buffer: ArrayBuffer): SemiconLead[] {
   if (!foundHeader) throw new Error('未找到「会社名」和「商談明細」列，请检查线索表格式。')
   return leads
 }
-
-export function rankLeadLabels(leads: SemiconLead[], labels: (lead: SemiconLead) => string[]) {
-  const counts = new Map<string, { label: string; count: number }>()
-  for (const lead of leads) {
-    const unique = new Set<string>()
-    for (const label of labels(lead)) {
-      const key = normalizeCompany(label)
-      if (!key || unique.has(key)) continue
-      unique.add(key)
-      const existing = counts.get(key)
-      if (existing) existing.count++
-      else counts.set(key, { label, count: 1 })
-    }
-  }
-  return [...counts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-}

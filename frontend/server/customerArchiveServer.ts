@@ -1,0 +1,534 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import pg from 'pg'
+import { archivePath, sourceNames, workbookName, type ArchiveFile, type ArchiveJob, type ArchiveSnapshot, type SavedCustomerBrief } from '../src/views/customer-insights/customerArchive'
+import { normalizeCompany, readSemiconLeads } from '../src/views/customer-insights/semiconLeads'
+import { buildInsightCompanies, readSalesReports } from '../src/views/customer-insights/salesReports'
+import { digest, prepareCompany, publishCompany, validateProfile } from './customerArchiveModel'
+import { analyzeResearch } from './customerResearchModel'
+import type { ResearchReviewSource, ResearchSnapshot } from '../src/views/customer-insights/researchIssues'
+import { analyzeTrends, type TrendRecord } from './customerTrendModel'
+import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
+import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/demandTrends'
+
+const { Pool } = pg
+if (!process.env.CUSTOMER_ARCHIVE_DATABASE_URL) throw new Error('CUSTOMER_ARCHIVE_DATABASE_URL is required')
+const pool = new Pool({
+  connectionString: process.env.CUSTOMER_ARCHIVE_DATABASE_URL,
+  connectionTimeoutMillis: 5000,
+})
+const backend = new URL(process.env.CUSTOMER_ARCHIVE_WEKNORA_URL || 'http://127.0.0.1:8080')
+const port = Number(process.env.CUSTOMER_ARCHIVE_PORT || 5176)
+const agentName = '批量整理客户档案'
+type Headers = Record<string, string>
+type Library = { id: string; name: string }
+type KnowledgeFile = { id: string; file_name: string; parse_status: string; enable_status: string; file_hash?: string; updated_at?: string }
+type Principal = { scope: string; headers: Headers; libraries: Library[] }
+type JobKind = 'archive' | 'trends' | 'research'
+const publicationKey = (scope: string, kind: JobKind) => kind === 'archive' ? scope : digest(`${kind}:${scope}`)
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+await pool.query(`
+CREATE TABLE IF NOT EXISTS customer_archive_publications (
+  scope text PRIMARY KEY, snapshot jsonb, job jsonb
+);
+CREATE TABLE IF NOT EXISTS customer_archive_generated_profiles (
+  scope text NOT NULL, input_version text NOT NULL, profile jsonb NOT NULL,
+  PRIMARY KEY (scope, input_version)
+);
+CREATE TABLE IF NOT EXISTS customer_archive_workbooks (
+  scope text NOT NULL, digest text NOT NULL, content bytea NOT NULL, file_hash text, PRIMARY KEY (scope, digest)
+);
+CREATE TABLE IF NOT EXISTS customer_archive_briefs (
+  scope text NOT NULL, customer_key text NOT NULL, data jsonb NOT NULL, PRIMARY KEY (scope, customer_key)
+);
+CREATE TABLE IF NOT EXISTS customer_trend_model_results (
+  scope text NOT NULL, input_version text NOT NULL, result jsonb NOT NULL, PRIMARY KEY (scope, input_version)
+);
+`)
+
+async function upstream(path: string, headers: Headers, body?: object, timeout = 30_000) {
+  const response = await fetch(new URL(`/api/v1${path}`, backend), {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(timeout),
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    if (response.status === 401) throw new RequestError(401, 'WeKnora 登录已过期，请重新登录')
+    if (response.status === 403) throw new RequestError(403, '当前账号无权访问所需 WeKnora 资料或问答功能')
+    throw new RequestError(502, `WeKnora 接口请求失败（HTTP ${response.status}）`)
+  }
+  return response
+}
+
+async function upstreamJSON(path: string, headers: Headers, body?: object) {
+  return (await upstream(path, headers, body)).json()
+}
+
+function selectLibrary(libraries: Library[], name: string) {
+  const matches = libraries.filter(library => library.name === name)
+  if (matches.length !== 1) throw new RequestError(409, `当前空间需有一份名称唯一且可访问的「${name}」知识库`)
+  return matches[0].id
+}
+
+async function authorize(req: IncomingMessage): Promise<Principal> {
+  const token = req.headers.authorization
+  if (!token?.startsWith('Bearer ')) throw new RequestError(401, '请先登录 WeKnora')
+  const headers: Headers = { Authorization: token }
+  const selectedTenant = req.headers['x-tenant-id']
+  if (typeof selectedTenant === 'string') headers['X-Tenant-ID'] = selectedTenant
+  const { data } = await upstreamJSON('/auth/me', headers)
+  const tenant = String(data?.tenant?.id || '')
+  const user = data?.user?.id
+  if (!tenant || typeof user !== 'string' || !user) throw new RequestError(403, '当前账号未选择 WeKnora 工作空间')
+  headers['X-Tenant-ID'] = tenant
+  const kb = await upstreamJSON('/knowledge-bases', headers)
+  if (!Array.isArray(kb.data)) throw new RequestError(502, '无法读取 WeKnora 知识库清单')
+  const libraries: Library[] = kb.data
+  selectLibrary(libraries, sourceNames.leads)
+  selectLibrary(libraries, sourceNames.reports)
+  return { scope: digest(JSON.stringify([tenant, user])), headers, libraries }
+}
+
+async function listWorkbooks(id: string, headers: Headers): Promise<KnowledgeFile[]> {
+  const documents = new Map<string, KnowledgeFile>()
+  for (let page = 1; ; page++) {
+    const result = await upstreamJSON(`/knowledge-bases/${encodeURIComponent(id)}/knowledge?page=${page}&page_size=100`, headers)
+    if (!Array.isArray(result.data)) throw new Error('WeKnora 文档清单返回无效')
+    for (const file of result.data as KnowledgeFile[]) documents.set(file.id, file)
+    if (result.data.length < 100 || page * 100 >= (result.total ?? result.meta?.total ?? Infinity)) break
+    if (page >= 1000) throw new Error('文档清单分页超出处理范围')
+  }
+  return [...documents.values()].filter(file => /\.xlsx?$/i.test(file.file_name))
+}
+
+async function loadWorkbook(principal: Principal, file: KnowledgeFile) {
+  if (file.parse_status !== 'completed' || file.enable_status !== 'enabled') throw new Error(`${file.file_name} 尚未完成解析或未启用`)
+  const cached = file.file_hash && (await pool.query(
+    'SELECT digest, content FROM customer_archive_workbooks WHERE scope=$1 AND file_hash=$2 LIMIT 1',
+    [principal.scope, file.file_hash],
+  )).rows[0]
+  const bytes: Buffer = cached ? cached.content : Buffer.from(
+    await (await upstream(`/knowledge/${encodeURIComponent(file.id)}/preview`, principal.headers, undefined, 60_000)).arrayBuffer(),
+  )
+  const hash = cached ? cached.digest : digest(bytes)
+  const metadata: ArchiveFile = { id: file.id, digest: hash, name: file.file_name, type: /\.xls$/i.test(file.file_name) ? 'xls' : 'xlsx' }
+  if (!cached) await pool.query(
+    'INSERT INTO customer_archive_workbooks (scope,digest,content,file_hash) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+    [principal.scope, hash, bytes, file.file_hash || null],
+  )
+  return { metadata, bytes: Uint8Array.from(bytes).buffer }
+}
+
+async function createProfileSession(principal: Principal, title = agentName, name = agentName) {
+  const { headers } = principal
+  const { data } = await upstreamJSON('/agents?creator=mine', headers)
+  let agent = data?.find(item => item.name === name && !item.is_builtin)
+  if (!agent) {
+    const { data: models } = await upstreamJSON('/models', headers)
+    const usable = (models ?? []).filter(model => model.id && model.type === 'KnowledgeQA' && model.status === 'active')
+    const model = usable.find(item => item.default_for?.includes('Utility')) ?? usable.find(item => item.is_default) ?? usable[0]
+    if (!model) throw new Error('请先为 WeKnora 配置可用问答模型')
+    const result = await upstreamJSON('/agents', headers, {
+      name,
+      config: {
+        agent_mode: 'quick-answer', agent_type: 'custom', model_id: model.id,
+        max_completion_tokens: 16384, multi_turn_enabled: false, memory_enabled: false,
+        kb_selection_mode: 'none', retrieve_kb_only_when_mentioned: true, web_search_enabled: false,
+      },
+    })
+    agent = result.data
+  }
+  if (!agent?.id || agent.config?.agent_mode !== 'quick-answer' || agent.config?.kb_selection_mode !== 'none' ||
+    agent.config?.memory_enabled !== false || agent.config?.multi_turn_enabled !== false ||
+    Number(agent.config?.max_completion_tokens) < 16384) {
+    throw new Error(`请检查「${name}」的问答配置，需关闭知识库、记忆和多轮历史，输出额度至少 16384`)
+  }
+  const session = await upstreamJSON('/sessions', headers, { title })
+  if (!session.data?.id) throw new Error('无法创建档案整理会话')
+  return { id: session.data.id, agent: agent.id }
+}
+
+async function generateProfile(principal: Principal, session: Awaited<ReturnType<typeof createProfileSession>>, query: string) {
+  const response = await upstream(`/knowledge-chat/${encodeURIComponent(session.id)}`, principal.headers, {
+    query, agent_id: session.agent, agent_enabled: false, reasoning_effort: 'off',
+    web_search_enabled: false, disable_title: true,
+  }, 180_000)
+  const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+  if (!reader) throw new Error('问答接口没有返回数据流')
+  let buffer = ''
+  let output = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += value
+      let boundary: RegExpExecArray | null
+      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+        const frame = buffer.slice(0, boundary.index)
+        buffer = buffer.slice(boundary.index + boundary[0].length)
+        const payload = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+        if (!payload) continue
+        const event = JSON.parse(payload)
+        if (event.response_type === 'answer' && typeof event.content === 'string') {
+          output = event.data?.replace ? event.content : output + event.content
+        } else if (event.response_type === 'complete') {
+          return event.data?.final_content || output
+        } else if (event.response_type === 'error' || event.response_type === 'stop') {
+          throw new Error('WeKnora 问答未完成')
+        }
+      }
+    }
+    throw new Error('WeKnora 问答流中断或超时')
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+
+async function saveJob(scope: string, job: ArchiveJob) {
+  await pool.query(`INSERT INTO customer_archive_publications (scope,job) VALUES ($1,$2)
+    ON CONFLICT (scope) DO UPDATE SET job=EXCLUDED.job`, [scope, job])
+}
+
+const fileVersion = (items: KnowledgeFile[]) => JSON.stringify(items.map(file =>
+  [file.id, file.file_name, file.file_hash || file.updated_at, file.parse_status, file.enable_status]).sort())
+
+async function publishSnapshot(key: string, snapshot: ArchiveSnapshot | TrendSnapshot | ResearchSnapshot, job: ArchiveJob) {
+  await pool.query('UPDATE customer_archive_publications SET snapshot=$2, job=$3 WHERE scope=$1',
+    [key, snapshot, { ...job, state: 'published' }])
+}
+
+async function refreshArchive(principal: Principal, job: ArchiveJob) {
+  const [leadDocs, reportDocs] = await Promise.all([
+    listWorkbooks(selectLibrary(principal.libraries, sourceNames.leads), principal.headers),
+    listWorkbooks(selectLibrary(principal.libraries, sourceNames.reports), principal.headers),
+  ])
+  const leads = leadDocs.filter(file => file.file_name === workbookName)
+  if (leads.length !== 1) throw new Error(`线索库中需有且仅有一份 ${workbookName}`)
+  if (reportDocs.length === 0) throw new Error('营业报告库暂无可读取的 Excel 文件')
+  const leadFile = await loadWorkbook(principal, leads[0])
+  const files = [leadFile.metadata]
+  const reports: ReturnType<typeof readSalesReports> = []
+  for (const file of reportDocs) {
+    const report = await loadWorkbook(principal, file)
+    files.push(report.metadata)
+    reports.push(...readSalesReports(report.bytes, file.id))
+  }
+  reports.sort((a, b) => (b.activityDate || b.reportDate).localeCompare(a.activityDate || a.reportDate))
+  const companies = buildInsightCompanies(readSemiconLeads(leadFile.bytes), reports)
+  job.total = companies.length
+  await saveJob(principal.scope, job)
+
+  const published: ArchiveSnapshot['companies'] = []
+  const failed: string[] = []
+  let session: Awaited<ReturnType<typeof createProfileSession>> | undefined
+  for (const company of companies) {
+    const input = prepareCompany(company)
+    const [cached] = (await pool.query(
+      'SELECT profile FROM customer_archive_generated_profiles WHERE scope=$1 AND input_version=$2',
+      [principal.scope, input.inputVersion],
+    )).rows
+    try {
+      if (!cached) session ??= await createProfileSession(principal)
+      const generated = cached?.profile ?? validateProfile(await generateProfile(principal, session!, input.query), input)
+      if (!cached) await pool.query(
+        'INSERT INTO customer_archive_generated_profiles VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
+        [principal.scope, input.inputVersion, generated],
+      )
+      published.push(publishCompany(company, input, generated))
+      job.done++
+    } catch (error) {
+      if (!session || (error instanceof RequestError && (error.status === 401 || error.status === 403))) throw error
+      failed.push(`${company.name}（${error instanceof SyntaxError ? '模型返回的 JSON 不完整' : String((error as Error).message)}）`)
+    }
+    await saveJob(principal.scope, job)
+  }
+
+  // A complete rescan is required even when changing no data. A failed import must never erase the published list.
+  const [currentLead, currentReports] = await Promise.all([
+    listWorkbooks(selectLibrary(principal.libraries, sourceNames.leads), principal.headers),
+    listWorkbooks(selectLibrary(principal.libraries, sourceNames.reports), principal.headers),
+  ])
+  if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
+    throw new Error('整理期间源文件已更新，请再次整理')
+  }
+  if (failed.length) throw new Error(`${failed.length} 家客户整理失败，重试会复用已经整理的结果。 ${failed.slice(0, 4).join('、')}`)
+  const snapshot: ArchiveSnapshot = {
+    id: job.id, publishedAt: new Date().toISOString(), leadFileId: leadFile.metadata.id, files, companies: published,
+  }
+  await publishSnapshot(principal.scope, snapshot, job)
+}
+
+function trendDate(value: string) {
+  const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(value)
+  if (!match) return ''
+  const date = [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')].join('-')
+  const parsed = new Date(date)
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date ? date : ''
+}
+
+async function loadAnalysisRecords(principal: Principal) {
+  const loadLists = () => Promise.all([sourceNames.leads, sourceNames.reports].map(async name => {
+    const items = await listWorkbooks(selectLibrary(principal.libraries, name), principal.headers)
+    return items.filter(file => file.enable_status === 'enabled').sort((a, b) => a.id.localeCompare(b.id))
+  }))
+  const [leadDocs, reportDocs] = await loadLists()
+  if (!leadDocs.length && !reportDocs.length) throw new Error('线索库和营业报告库暂无启用的 Excel 文件')
+  const files: ArchiveFile[] = []
+  const records: TrendRecord[] = []
+  const leadCustomers = new Set<string>()
+  let leadRows = 0
+  let reportRows = 0
+  for (const file of leadDocs) {
+    const workbook = await loadWorkbook(principal, file)
+    files.push(workbook.metadata)
+    for (const { id, sheet, row, company, date, ...fields } of readSemiconLeads(workbook.bytes)) {
+      const source = { id: JSON.stringify([file.id, id]), documentId: file.id, kind: 'lead' as const, sheet, row, company, date: trendDate(date) }
+      records.push({ source, fields: { company, date, ...fields } })
+      leadCustomers.add(normalizeCompany(company))
+      leadRows++
+    }
+  }
+  for (const file of reportDocs) {
+    const workbook = await loadWorkbook(principal, file)
+    files.push(workbook.metadata)
+    for (const { id, documentId, sheet, row, company, activityDate, reportDate, ...fields } of readSalesReports(workbook.bytes, file.id)) {
+      const source = { id, documentId, kind: 'report' as const, sheet, row, company, date: trendDate(activityDate) || trendDate(reportDate) }
+      records.push({ source, fields: { company, activityDate, reportDate, ...fields } })
+      reportRows++
+    }
+  }
+  return { leadDocs, reportDocs, loadLists, files, records, leadCustomers: leadCustomers.size, leadRows, reportRows }
+}
+
+function analysisModel(principal: Principal, title: string, agent?: string) {
+  let session: Awaited<ReturnType<typeof createProfileSession>> | undefined
+  return async <T>(prompt: string, input: unknown, validate: (result: unknown) => T) => {
+    const value = JSON.stringify(input)
+    const inputVersion = digest(JSON.stringify([prompt, value]))
+    const { rows } = await pool.query('SELECT result FROM customer_trend_model_results WHERE scope=$1 AND input_version=$2',
+      [principal.scope, inputVersion])
+    if (rows.length) {
+      try { return validate(rows[0].result) }
+      catch (error) { if (!(error instanceof TrendModelResponseError)) throw error }
+    }
+    session ??= await createProfileSession(principal, title, agent)
+    const trendSession = session
+    const { raw, result } = await requestTrendResponse(prompt, value, query => generateProfile(principal, trendSession, query), validate)
+    await pool.query(`INSERT INTO customer_trend_model_results VALUES ($1,$2,$3)
+      ON CONFLICT (scope,input_version) DO UPDATE SET result=EXCLUDED.result`,
+      [principal.scope, inputVersion, JSON.stringify(raw)])
+    return result
+  }
+}
+
+async function refreshTrends(principal: Principal, job: ArchiveJob) {
+  const key = publicationKey(principal.scope, 'trends')
+  const { leadDocs, reportDocs, loadLists, files, records, leadCustomers, leadRows, reportRows } = await loadAnalysisRecords(principal)
+  const ask = analysisModel(principal, '分析客户需求趋势')
+  const skippedSources: TrendSource[] = []
+  const demands = await analyzeTrends(records, ask, async () => { job.done++; await saveJob(key, job) }, async total => {
+    job.total = total
+    await saveJob(key, job)
+  }, source => skippedSources.push(source))
+  if (records.length && skippedSources.length === records.length) {
+    throw new Error(`全部 ${records.length} 条资料均未通过模型校验，本次分析无法发布。`)
+  }
+  const [currentLead, currentReports] = await loadLists()
+  if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
+    throw new Error('分析期间源文件已更新，请重新分析')
+  }
+  await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, leadCustomers, leadRows, reportRows, skippedSources, demands }, job)
+}
+
+async function refreshResearch(principal: Principal, job: ArchiveJob) {
+  const key = publicationKey(principal.scope, 'research')
+  const { leadDocs, reportDocs, loadLists, files, records } = await loadAnalysisRecords(principal)
+  const ask = analysisModel(principal, '研发洞察分析', '研发洞察分析')
+  const skippedSources: ResearchReviewSource[] = []
+  const reviewSources: ResearchReviewSource[] = []
+  job.total = records.length
+  await saveJob(key, job)
+  const issues = await analyzeResearch(records, ask, async count => {
+    job.done += count
+    await saveJob(key, job)
+  }, (source, reasons, retained) => {
+    const list = retained ? reviewSources : skippedSources
+    list.push({ ...source, reasons })
+  })
+  if (records.length && records.length === skippedSources.length) throw new Error('所有资料均未通过研发分析校验')
+  const [currentLead, currentReports] = await loadLists()
+  if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
+    throw new Error('分析期间源文件已更新，请重新分析')
+  }
+  await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, issues, skippedSources, reviewSources }, job)
+}
+
+const lockKey = 'hashtextextended($1, 0)'
+async function startJob(principal: Principal, kind: JobKind = 'archive') {
+  const client = await pool.connect()
+  const key = publicationKey(principal.scope, kind)
+  let started = false
+  let locked = false
+  try {
+    locked = (await client.query(`SELECT pg_try_advisory_lock(${lockKey}) AS locked`, [key])).rows[0].locked
+    if (!locked) return
+    const job: ArchiveJob = { id: randomUUID(), state: 'running', done: 0, total: 0 }
+    await saveJob(key, job)
+    started = true
+    const refresh = { archive: refreshArchive, trends: refreshTrends, research: refreshResearch }[kind]
+    void refresh(principal, job).catch(async error => {
+      await saveJob(key, {
+        ...job, state: 'failed',
+        error: error instanceof SyntaxError ? 'JSON 格式无效' : (error as Error).message || '整理失败',
+      })
+    }).finally(async () => {
+      try { await client.query(`SELECT pg_advisory_unlock(${lockKey})`, [key]) }
+      finally { client.release() }
+    }).catch(error => console.error('Customer archive job state:', (error as Error).message))
+  } finally {
+    if (!started) {
+      try { if (locked) await client.query(`SELECT pg_advisory_unlock(${lockKey})`, [key]) }
+      finally { client.release() }
+    }
+  }
+}
+
+async function state(key: string) {
+  const current = async () => (await pool.query('SELECT snapshot,job FROM customer_archive_publications WHERE scope=$1', [key])).rows[0]
+  let row = await current()
+  if (row?.job?.state === 'running') {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const { locked } = (await client.query(`SELECT pg_try_advisory_xact_lock(${lockKey}) AS locked`, [key])).rows[0]
+      if (locked) {
+        const job: ArchiveJob = { ...row.job, state: 'failed', error: '后台任务已中断，可以重试并复用已完成的客户结果。' }
+        await client.query("UPDATE customer_archive_publications SET job=$2 WHERE scope=$1 AND job->>'id'=$3 AND job->>'state'='running'",
+          [key, job, job.id])
+      }
+      await client.query('COMMIT')
+      if (locked) row = await current()
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
+  }
+  return { snapshot: row?.snapshot ?? null, job: row?.job ?? null }
+}
+
+function json(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(status < 400 ? { success: true, data } : { success: false, message: data }))
+}
+
+async function readBody(req: IncomingMessage) {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > 2_000_000) throw new RequestError(413, '简报数据过大')
+    chunks.push(chunk)
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+  catch { throw new RequestError(400, '请求内容无效') }
+}
+
+type SaveBriefRequest = Pick<SavedCustomerBrief, 'brief' | 'references' | 'inputVersion'> & { snapshotId: string }
+
+async function saveBrief(scope: string, customerKey: string, data: SaveBriefRequest) {
+  if (!data || typeof data.inputVersion !== 'string' || typeof data.snapshotId !== 'string' || !data.brief || !Array.isArray(data.references) ||
+    !['demand','follow_up','technical','next_step'].every(key => {
+      const section = data.brief[key]
+      return typeof section?.text === 'string' && Array.isArray(section.source_ids) &&
+        section.source_ids.every(id => Number.isInteger(id) && id >= 1 && id <= data.references.length)
+    })) throw new RequestError(400, '简报或引用格式无效')
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const { rows } = await client.query('SELECT snapshot FROM customer_archive_publications WHERE scope=$1 FOR SHARE', [scope])
+    const snapshot: ArchiveSnapshot | undefined = rows[0]?.snapshot
+    const company = snapshot?.companies.find(item => item.key === customerKey)
+    if (!snapshot || snapshot.id !== data.snapshotId || !company || company.inputVersion !== data.inputVersion) {
+      throw new RequestError(409, '档案资料已更新，请刷新后重新生成简报')
+    }
+    const saved: SavedCustomerBrief = {
+      brief: data.brief, references: data.references, inputVersion: data.inputVersion,
+      savedAt: new Date().toISOString(), files: snapshot.files, leadFileId: snapshot.leadFileId,
+    }
+    await client.query(`INSERT INTO customer_archive_briefs VALUES ($1,$2,$3)
+      ON CONFLICT (scope,customer_key) DO UPDATE SET data=EXCLUDED.data`, [scope, customerKey, saved])
+    await client.query('COMMIT')
+    return saved
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally { client.release() }
+}
+
+createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost')
+    if (url.pathname === '/health' && req.method === 'GET') {
+      await pool.query('SELECT 1')
+      return json(res, 200, { ready: true })
+    }
+    if (!url.pathname.startsWith(archivePath)) return json(res, 404, '接口不存在')
+    const route = url.pathname.slice(archivePath.length)
+    const principal = await authorize(req)
+    if (route === '' && req.method === 'GET') return json(res, 200, await state(principal.scope))
+    if (route === '/refresh' && req.method === 'POST') {
+      await startJob(principal)
+      return json(res, 202, null)
+    }
+    if (route === '/trends' && req.method === 'GET') return json(res, 200, await state(publicationKey(principal.scope, 'trends')))
+    if (route === '/trends/refresh' && req.method === 'POST') {
+      await startJob(principal, 'trends')
+      return json(res, 202, null)
+    }
+    if (route === '/research' && req.method === 'GET') return json(res, 200, await state(publicationKey(principal.scope, 'research')))
+    if (route === '/research/refresh' && req.method === 'POST') {
+      await startJob(principal, 'research')
+      return json(res, 202, null)
+    }
+    if (route === '/brief') {
+      const key = url.searchParams.get('customer')
+      if (!key) return json(res, 400, '缺少客户标识')
+      if (req.method === 'GET') {
+        const { rows } = await pool.query('SELECT data FROM customer_archive_briefs WHERE scope=$1 AND customer_key=$2', [principal.scope, key])
+        const saved = rows[0]?.data as SavedCustomerBrief | undefined
+        if (saved) {
+          const accessible = new Set(principal.libraries.map(library => library.id))
+          saved.references = saved.references.map(reference => 'item' in reference &&
+            !accessible.has(reference.item.knowledge_base_id || '') ? { item: {} } : reference)
+          for (const section of Object.values(saved.brief)) {
+            section.source_ids = section.source_ids.filter(id => {
+              const reference = saved.references[id - 1]
+              return reference && (!('item' in reference) || reference.item.knowledge_id)
+            })
+          }
+          if (!saved.brief.technical.source_ids.length) saved.brief.technical.text = ''
+        }
+        return json(res, 200, saved ?? null)
+      }
+      if (req.method === 'POST') return json(res, 200, await saveBrief(principal.scope, key, await readBody(req)))
+    }
+    const file = /^\/source\/([0-9a-f]{64})$/.exec(route)
+    if (file && req.method === 'GET') {
+      const { rows } = await pool.query('SELECT content FROM customer_archive_workbooks WHERE scope=$1 AND digest=$2', [principal.scope, file[1]])
+      if (!rows.length) return json(res, 404, '未找到保存的原表版本')
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store' })
+      return res.end(rows[0].content)
+    }
+    return json(res, 404, '接口不存在')
+  } catch (error) {
+    if (error instanceof RequestError) return json(res, error.status, error.message)
+    console.error('Customer archive request:', (error as Error).message)
+    return json(res, 502, '客户档案后台暂不可用，请重试')
+  }
+}).listen(port, '127.0.0.1', () => console.log(`Customer archive listening on 127.0.0.1:${port}`))

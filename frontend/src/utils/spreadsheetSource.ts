@@ -117,6 +117,12 @@ export function matchSpreadsheetSourceRows(
   if (rawQuote.startsWith('|') && rawQuote.endsWith('|')) {
     return matchTableRows(candidates, rawQuote, csv, sourceMarkdown)
   }
+  // The same company can occupy both customer columns in an explicitly
+  // cited row. Repeated whole-cell text still identifies that physical row.
+  if (start === end && candidates.length === 1 &&
+    candidates[0]!.cells.some(cell => cell.trim().normalize('NFC') === rawQuote.normalize('NFC'))) {
+    return candidates
+  }
   const texts = candidates.map((row) => '| ' + row.cells.join(' | ') + ' |')
   const text = texts.join('\n')
   const match = findInText(text, quote)

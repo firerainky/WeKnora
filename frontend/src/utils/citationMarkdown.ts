@@ -61,7 +61,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
-function truncateMiddle(text: string, maxLength = 13): string {
+export function truncateMiddle(text: string, maxLength = 13): string {
   if (!text) return ''
   if (text.length <= maxLength) return text
   const half = Math.floor((maxLength - 3) / 2)

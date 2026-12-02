@@ -52,6 +52,7 @@ const DEV_PROXY_TARGET =
   process.env.VITE_DEV_PROXY_TARGET ||
   process.env.FRONTEND_BACKEND_URL ||
   'http://localhost:8080'
+const CUSTOMER_ARCHIVE_TARGET = process.env.CUSTOMER_ARCHIVE_TARGET || 'http://127.0.0.1:5176'
 
 function resolveVueOfficePptxEntry(): string {
   try {
@@ -156,6 +157,7 @@ export default defineConfig({
     host: true,
     // 代理配置，用于开发环境
     proxy: {
+      '/api/v1/customer-insights/archive': { target: CUSTOMER_ARCHIVE_TARGET, changeOrigin: true },
       '/mcp/': {
         target: DEV_PROXY_TARGET,
         changeOrigin: true,
@@ -190,6 +192,7 @@ export default defineConfig({
     port: 4173,
     host: true,
     proxy: {
+      '/api/v1/customer-insights/archive': { target: CUSTOMER_ARCHIVE_TARGET, changeOrigin: true },
       '/mcp/': {
         target: DEV_PROXY_TARGET,
         changeOrigin: true,

@@ -13,7 +13,8 @@
     "test": "tsx --test",
     "check-i18n": "tsx --test src/i18n/localeKeyAudit.test.ts",
     "scan-i18n-gaps": "tsx src/i18n/localeGapScan.ts",
-    "regenerate-i18n-locales": "tsx src/i18n/regeneratePrunedLocales.ts"
+    "regenerate-i18n-locales": "tsx src/i18n/regeneratePrunedLocales.ts",
+    "archive:serve": "tsx server/customerArchiveServer.ts"
   },
   "dependencies": {
     "@microsoft/fetch-event-source": "^2.0.1",
@@ -35,6 +36,7 @@
     "pagefind": "^1.5.2",
     "papaparse": "^5.5.3",
     "pdfjs-dist": "^6.3.289",
+    "pg": "^8.23.1",
     "pinia": "^3.0.4",
     "swiper": "^12.1.4",
     "tdesign-icons-vue-next": "0.4.4",
