@@ -115,8 +115,9 @@ const router = createRouter({
           component: () => import("../views/customer-insights/CustomerInsights.vue"),
         },
         {
-          path: "customer-insights/solution",
-          name: "customerInsightSolution",
+          path: "customer-insights/technical-review",
+          alias: "customer-insights/solution",
+          name: "customerInsightTechnicalReview",
           component: () => import("../views/customer-insights/CustomerInsights.vue"),
         },
         {

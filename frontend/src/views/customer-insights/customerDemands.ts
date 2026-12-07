@@ -25,7 +25,7 @@ export const demandPrompt = `${demandRules}\n只输出 {"demands":[${demandSchem
 
 export const conciseDemandGuidance = `一句话能讲清的需求只写标题和来源。conditions 只写原文明确给出且标题没有表达的条件，不重复列标题里的材料、工艺或型号。question 默认填空。只有资料已经指出具体卡点，或缺失项直接决定已有的下一步时，才写一个必要问题。简短线索不自动补晶圆尺寸、性能和产能等通用问题。`
 
-export function visibleDemandConditions({ title, conditions }: Demand): string[] {
+export function visibleDemandConditions({ title, conditions }: Pick<Demand, 'title' | 'conditions'>): string[] {
   const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase()
   const heading = normalize(title)
   return conditions.filter(condition => {

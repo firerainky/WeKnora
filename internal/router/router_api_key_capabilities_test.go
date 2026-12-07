@@ -31,7 +31,7 @@ func TestConversationRoutesDeclareChatCapability(t *testing.T) {
 		{http.MethodPost, "/api/v1/knowledge-chat/:session_id"},
 		{http.MethodPost, "/api/v1/agent-chat/:session_id"},
 		{http.MethodPost, "/api/v1/customer-insights/brief"},
-		{http.MethodPost, "/api/v1/customer-insights/solution"},
+		{http.MethodPost, "/api/v1/customer-insights/technical-review"},
 		{http.MethodGet, "/api/v1/messages/:session_id/load"},
 		{http.MethodDelete, "/api/v1/messages/:session_id/:id"},
 	}

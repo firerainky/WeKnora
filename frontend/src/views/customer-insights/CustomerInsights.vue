@@ -12,7 +12,9 @@ import CustomerBrief from './CustomerBrief.vue'
 import CustomerInsightsHeader from './CustomerInsightsHeader.vue'
 import CustomerOverviewFields from './CustomerOverviewFields.vue'
 import CustomerDemandTable from './CustomerDemandTable.vue'
-import CustomerTechnicalSolution from './CustomerTechnicalSolution.vue'
+import CustomerTechnicalReview from './CustomerTechnicalReview.vue'
+import { countReviewableDemands } from './customerTechnicalReview'
+import { etchingWorkbookName, isEtchingWorkbook, type EtchingWorkbookSource } from './etchingWorkbookReview'
 import DemandTrendsPanel from './DemandTrendsPanel.vue'
 import { prepareBrief, prepareResearchBrief, useBriefGeneration, useReasoningCustomerBrief, type Brief, type ResearchBriefReference, type Evidence, type EvidenceKind } from './customerBrief'
 import { normalizeCompany, readSemiconLeads, type SemiconLead } from './semiconLeads'
@@ -92,16 +94,24 @@ let trendsTimer: ReturnType<typeof setTimeout> | undefined
 let trendsVersion = 0
 let briefRequest: AbortController | undefined
 
-const isSolutionPage = computed(() => route.name === 'customerInsightSolution')
+const isReviewPage = computed(() => route.name === 'customerInsightTechnicalReview')
+const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
+const isManualReview = computed(() => isReviewPage.value && !selectedCompanyKey.value)
 const activeTab = computed(() => {
   const tab = route.query.tab
-  return !isSolutionPage.value && (tab === 'trends' || tab === 'research') ? tab : 'customers'
+  if (isManualReview.value) return 'review'
+  return !isReviewPage.value && (tab === 'trends' || tab === 'research') ? tab : 'customers'
 })
-const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
-const customerTab = computed(() => isSolutionPage.value ? 'solution' : route.query.view === 'brief' ? 'brief' : 'profile')
-const onlyReports = computed(() => route.query.source === 'reports')
+const customerTab = computed(() => isReviewPage.value ? 'review' : route.query.view === 'brief' ? 'brief' : 'profile')
+type DirectoryView = 'all' | 'reports' | 'review'
+const directoryView = computed<DirectoryView>(() => {
+  const source = route.query.source
+  return source === 'reports' || source === 'review' ? source : 'all'
+})
 const companies = computed(() => archive.value.snapshot?.companies ?? [])
 const reportCompanyCount = computed(() => companies.value.filter(company => company.reports.length).length)
+const reviewCounts = computed(() => new Map(companies.value.map(company => [company.key, countReviewableDemands(company)])))
+const reviewCompanyCount = computed(() => [...reviewCounts.value.values()].filter(count => count > 0).length)
 const reportRecordCount = computed(() => companies.value.reduce((total, company) => total + company.reports.length, 0))
 function directoryFollowUp(company: ArchivedCompany) {
   const overview = company.directoryOverview
@@ -124,7 +134,9 @@ const customerProfile = computed(() => {
 })
 const filteredCompanies = computed(() => {
   const query = normalizeCompany(search.value)
-  return companies.value.filter(company => (!onlyReports.value || company.reports.length) &&
+  return companies.value.filter(company =>
+    (directoryView.value !== 'reports' || company.reports.length) &&
+    (directoryView.value !== 'review' || reviewCounts.value.get(company.key)) &&
     (!followUpFilter.value || directoryFollowUp(company) === followUpFilter.value) &&
     (!query || company.key.includes(query) ||
       company.leads.some(lead => lead.products.some(product => normalizeCompany(product).includes(query))) ||
@@ -134,6 +146,7 @@ const directoryRows = computed(() => filteredCompanies.value.map(company => ({
   company,
   progress: latestCustomerProgress(company),
   followUp: directoryFollowUp(company),
+  reviewCount: reviewCounts.value.get(company.key) ?? 0,
 })))
 const leadCustomerCount = computed(() => workbookBlob.value && !leadLoadError.value
   ? new Set(leads.value.map(lead => normalizeCompany(lead.company))).size : null)
@@ -174,17 +187,17 @@ const rowLocate = computed<SourceLocateRequest | undefined>(() => {
   }
 })
 
-function showCustomerTab(view: 'profile' | 'brief' | 'solution') {
+function showCustomerTab(view: 'profile' | 'brief' | 'review') {
   const query = { customer: selectedCompanyKey.value, source: route.query.source, view: view === 'brief' ? 'brief' : undefined }
-  if (view === 'solution' || isSolutionPage.value) {
-    void router.push({ name: view === 'solution' ? 'customerInsightSolution' : 'customerInsights', query })
+  if (view === 'review' || isReviewPage.value) {
+    void router.push({ name: view === 'review' ? 'customerInsightTechnicalReview' : 'customerInsights', query })
     return
   }
   void router.replace({ name: 'customerInsights', query })
 }
 
-function showReportCompanies(enabled: boolean) {
-  void router.push({ name: 'customerInsights', query: enabled ? { source: 'reports' } : {} })
+function showDirectory(view: DirectoryView) {
+  void router.push({ name: 'customerInsights', query: view === 'all' ? {} : { source: view } })
 }
 
 function openTopic(id?: string) {
@@ -231,6 +244,7 @@ async function reload() {
       const matches = available.data.filter((kb: { name: string }) => kb.name === sourceNames[kind])
       if (matches.length === 1) sources.value[kind] = matches[0].id
     }
+    if (isManualReview.value) return
     try {
       const source = await loadLeads(sources.value.leads)
       if (version !== loadVersion) return
@@ -403,8 +417,23 @@ function retrieveTechnicalEvidence(query: string) {
   return Promise.all([searchEvidence('meetings', query), searchEvidence('capabilities', query)])
 }
 
-function searchSolutionCapabilities(query: string) {
-  return searchEvidence('capabilities', query)
+async function searchReviewCapabilities(query: string): Promise<Evidence> {
+  const evidence = await searchEvidence('capabilities', query)
+  const kb = sources.value.capabilities
+  if (!kb || !/(?:刻蚀|蚀刻|エッチング|\betch(?:ing)?\b)/i.test(query) || evidence.items.some(isEtchingWorkbook)) return evidence
+  try {
+    const response = await listKnowledgeFiles(kb, { page: 1, page_size: 10, keyword: etchingWorkbookName })
+    const files: SourceFile[] = Array.isArray(response.data) ? response.data : []
+    const matching = files.filter(file =>
+      file.file_name === etchingWorkbookName && file.parse_status === 'completed' && file.enable_status === 'enabled')
+    if (matching.length !== 1) return evidence
+    const [file] = matching
+    return { ...evidence, available: true, message: '', items: [...evidence.items, {
+      knowledge_id: file.id, knowledge_base_id: kb, knowledge_filename: file.file_name,
+    }] }
+  } catch {
+    return evidence
+  }
 }
 
 function resetAnalysis() {
@@ -653,6 +682,14 @@ async function openSavedRow(row: Pick<RowPreview, 'id' | 'sheet' | 'row' | 'comp
   }
 }
 
+function openEtchingWorkbookRow({ blob, sheet, row, material }: EtchingWorkbookSource) {
+  previewVersion++
+  previewError.value = ''
+  chosenReference.value = undefined
+  chosenRow.value = { id: `${sheet}:${row}`, company: material, sheet, row, blob, name: etchingWorkbookName, type: 'xlsx' }
+  previewVisible.value = true
+}
+
 function openEvidence(item: KnowledgeReferenceLike) {
   if (!item.knowledge_id) return
   chosenRow.value = undefined
@@ -696,13 +733,27 @@ watch([() => auth.effectiveTenantId, () => auth.currentUserId], () => {
   leads.value = []
   workbookBlob.value = undefined
   void reload()
-  void readArchive()
+  if (isManualReview.value) {
+    archiveVersion++
+    clearTimeout(archiveTimer)
+  } else {
+    void readArchive()
+  }
   clearCoverage()
   researchProduct.value = ''
   if (activeTab.value === 'trends') void readTrends()
   if (activeTab.value === 'research') void readResearch()
   if (activeTab.value === 'customers' && selectedCompanyKey.value && customerTab.value === 'brief') void loadSavedCustomerBrief()
 }, { immediate: true })
+watch(isManualReview, manual => {
+  if (manual) {
+    archiveVersion++
+    clearTimeout(archiveTimer)
+  } else {
+    void reload()
+    void readArchive()
+  }
+})
 watch(activeTab, tab => {
   if (tab === 'trends') void readTrends()
   else clearTimeout(trendsTimer)
@@ -737,9 +788,16 @@ onBeforeUnmount(() => {
 <template>
   <main class="ucip-page">
     <div class="ucip-workspace">
-      <CustomerInsightsHeader :active="activeTab" :title="isSolutionPage ? '客户技术方案' : undefined" />
+      <CustomerInsightsHeader :active="activeTab" :title="isReviewPage ? '技术初审' : undefined" />
 
-      <template v-if="activeTab === 'trends'">
+      <template v-if="isManualReview">
+        <p v-if="previewError" role="alert">{{ previewError }}</p>
+        <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
+          :search-capabilities="searchReviewCapabilities" :sources-loading="isLoading"
+          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
+      </template>
+
+      <template v-else-if="activeTab === 'trends'">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <DemandTrendsPanel :state="trends" :loading="trendsLoading" :starting="trendsStarting" :error="trendsError"
           :lead-count="leadCustomerCount" @start="startTrends" @source="openTrendRow" />
@@ -985,7 +1043,7 @@ onBeforeUnmount(() => {
           <nav class="tabs profile-navigation" aria-label="客户档案内容">
             <button type="button" :aria-current="customerTab === 'profile' ? 'page' : undefined" @click="showCustomerTab('profile')">需求与活动</button>
             <button type="button" :aria-current="customerTab === 'brief' ? 'page' : undefined" @click="showCustomerTab('brief')">客户简报</button>
-            <button type="button" :aria-current="customerTab === 'solution' ? 'page' : undefined" @click="showCustomerTab('solution')">技术方案</button>
+            <button type="button" :aria-current="customerTab === 'review' ? 'page' : undefined" @click="showCustomerTab('review')">技术初审</button>
           </nav>
           <div v-if="customerTab === 'profile'" class="profile-content">
             <section class="ucip-panel card">
@@ -1032,10 +1090,10 @@ onBeforeUnmount(() => {
               </ol>
             </section>
           </div>
-          <CustomerTechnicalSolution v-else-if="customerTab === 'solution'"
-            :key="`${selectedCompany.key}:${selectedCompany.inputVersion}`"
-            :company="selectedCompany" :search-capabilities="searchSolutionCapabilities"
-            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" />
+          <CustomerTechnicalReview v-else-if="customerTab === 'review'"
+            :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
+            :company="selectedCompany" :search-capabilities="searchReviewCapabilities"
+            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
           <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>
             <p v-if="!brief" class="muted">智能体从客户资料提炼检索词，查找会议和设备工艺证据，生成带引用的简报。</p>
@@ -1076,8 +1134,12 @@ onBeforeUnmount(() => {
               </label>
             </header>
             <div class="directory-filters" role="group" aria-label="筛选客户">
-              <button type="button" :aria-pressed="!onlyReports" @click="showReportCompanies(false)">全部客户</button>
-              <button type="button" :aria-pressed="onlyReports" @click="showReportCompanies(true)">有营业报告</button>
+              <button type="button" :aria-pressed="directoryView === 'all'" @click="showDirectory('all')">全部客户</button>
+              <button type="button" :aria-pressed="directoryView === 'reports'" @click="showDirectory('reports')">有营业报告</button>
+              <button type="button" class="directory-review-filter" :aria-pressed="directoryView === 'review'" @click="showDirectory('review')">
+                <t-icon name="check-circle" aria-hidden="true" /> 可初审客户
+                <span v-if="archive.snapshot" class="directory-filter-count">{{ reviewCompanyCount }}</span>
+              </button>
               <select v-if="followUpOptions.length" v-model="followUpFilter" aria-label="按跟进状态筛选">
                 <option value="">全部跟进状态</option>
                 <option v-for="status in followUpOptions" :key="status" :value="status">{{ status }}</option>
@@ -1087,13 +1149,15 @@ onBeforeUnmount(() => {
             <p v-if="!archive.snapshot" class="directory-notice" role="status">
               {{ archiveLoading ? '正在读取已发布档案…' : '暂无已发布档案。整理完成后，客户会显示在这里。' }}
             </p>
-            <p v-else-if="!filteredCompanies.length" class="directory-notice" role="status">没有匹配的客户。</p>
+            <p v-else-if="!filteredCompanies.length" class="directory-notice" role="status">
+              {{ directoryView === 'review' ? '没有符合当前筛选条件的可初审客户。' : '没有匹配的客户。' }}
+            </p>
             <template v-else>
               <div class="directory-columns" aria-hidden="true">
-                <span>公司名称</span><span>客户行业划分</span><span>跟进状态</span><span>最近进展</span><span></span>
+                <span>公司名称</span><span>客户行业划分</span><span>跟进状态</span><span>技术初审</span><span>最近进展</span><span></span>
               </div>
               <ul class="customer-list">
-                <li v-for="{ company, progress, followUp } in directoryRows" :key="company.key">
+                <li v-for="{ company, progress, followUp, reviewCount } in directoryRows" :key="company.key">
                   <RouterLink class="customer-row" :to="{ name: 'customerInsights', query: { customer: company.key, source: route.query.source } }">
                     <span class="customer-name">
                       <span class="company-mark" aria-hidden="true">{{ company.name.slice(0, 1).toUpperCase() }}</span>
@@ -1109,6 +1173,17 @@ onBeforeUnmount(() => {
                     <span class="directory-follow-up">
                       <span class="directory-cell-label">跟进状态</span>
                       <span class="directory-status-chip" :class="{ 'is-neutral': followUp === '待确认' || followUp === '待分析' }">{{ followUp }}</span>
+                    </span>
+                    <span class="directory-review">
+                      <span class="directory-cell-label">技术初审</span>
+                      <span v-if="reviewCount" class="directory-review-chip is-ready">
+                        <t-icon name="check-circle-filled" aria-hidden="true" />
+                        可初审 <span class="directory-review-count">{{ reviewCount }} 条</span>
+                      </span>
+                      <span v-else-if="company.demands.length" class="directory-review-chip is-pending">
+                        <t-icon name="time" aria-hidden="true" /> 待补充
+                      </span>
+                      <span v-else class="directory-review-chip is-empty">暂无需求</span>
                     </span>
                     <span class="directory-progress" :title="progress.text || undefined">
                       <span class="directory-cell-label">最近进展</span>

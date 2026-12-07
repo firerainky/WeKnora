@@ -13,6 +13,7 @@ import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/
 import { analyzeResearchDashboard } from './customerResearchDashboard'
 import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
 import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
+import type { ReviewHistoryInput, ReviewHistoryOutcome } from '../src/views/customer-insights/technicalReviewHistory'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
 const { Pool } = pg
@@ -55,6 +56,12 @@ CREATE TABLE IF NOT EXISTS customer_archive_workbooks (
 CREATE TABLE IF NOT EXISTS customer_archive_briefs (
   scope text NOT NULL, customer_key text NOT NULL, data jsonb NOT NULL, PRIMARY KEY (scope, customer_key)
 );
+CREATE TABLE IF NOT EXISTS customer_technical_reviews (
+  scope text NOT NULL, id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  input jsonb NOT NULL, archive_source jsonb, outcome jsonb,
+  PRIMARY KEY (scope, id)
+);
+CREATE INDEX IF NOT EXISTS customer_technical_reviews_history ON customer_technical_reviews (scope, created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS customer_trend_model_results (
   scope text NOT NULL, input_version text NOT NULL, result jsonb NOT NULL, PRIMARY KEY (scope, input_version)
 );
@@ -541,7 +548,7 @@ async function readBody(req: IncomingMessage) {
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > 2_000_000) throw new RequestError(413, '简报数据过大')
+    if (size > 2_000_000) throw new RequestError(413, '请求数据过大')
     chunks.push(chunk)
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) }
@@ -580,6 +587,86 @@ async function saveBrief(scope: string, customerKey: string, data: SaveBriefRequ
   } finally { client.release() }
 }
 
+const reviewSummaryColumns = `id, created_at AS "createdAt", input->>'kind' AS kind,
+  input->>'company' AS company, input->>'title' AS title, input->>'customerKey' AS "customerKey",
+  COALESCE(outcome->>'status', 'pending') AS status`
+const reviewID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+async function createTechnicalReview(scope: string, input: ReviewHistoryInput) {
+  if (!input || !['archive', 'unrecorded', 'hypothetical'].includes(input.kind) ||
+    typeof input.demand !== 'string' || !input.demand.trim() || input.demand.length > 30000 ||
+    typeof input.title !== 'string' || !input.title.trim() || input.title.length > 300 ||
+    typeof input.company !== 'string' || input.company.length > 300 ||
+    (input.kind === 'archive' ? typeof input.customerKey !== 'string' || !input.customerKey : input.customerKey !== undefined)) {
+    throw new RequestError(400, '技术初审需求格式无效')
+  }
+  let archiveSource
+  if (input.kind === 'archive') {
+    const { rows } = await pool.query('SELECT snapshot FROM customer_archive_publications WHERE scope=$1', [scope])
+    const snapshot: ArchiveSnapshot | undefined = rows[0]?.snapshot
+    if (!snapshot?.companies.some(company => company.key === input.customerKey)) {
+      throw new RequestError(409, '客户档案已更新，请刷新后再试')
+    }
+    archiveSource = { files: snapshot.files, leadFileId: snapshot.leadFileId }
+  }
+  const { rows } = await pool.query(`INSERT INTO customer_technical_reviews (scope, id, input, archive_source)
+    VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), input, archiveSource])
+  return rows[0]
+}
+
+function visibleReviewOutcome(outcome: ReviewHistoryOutcome | null, libraries: Library[]) {
+  if (outcome?.status !== 'completed') return outcome
+  const allowed = new Set(libraries.map(library => library.id))
+  const canRead = (item: KnowledgeReferenceLike) => allowed.has(item.knowledge_base_id || '')
+  if ('workbook' in outcome) return { ...outcome, workbook: outcome.workbook.filter(record => canRead(record.source)) }
+  const references = outcome.references.map(reference =>
+    reference.kind === 'capability' && !canRead(reference.item) ? { kind: 'capability', item: {} } : reference)
+  const hasCapability = (id: number) => {
+    const reference = references[id - 1]
+    return reference?.kind === 'capability' && 'knowledge_id' in reference.item && !!reference.item.knowledge_id
+  }
+  return { ...outcome, references, review: { ...outcome.review, requirements: outcome.review.requirements.map(requirement => ({
+    ...requirement,
+    evidence: requirement.evidence && hasCapability(requirement.evidence.source_id) ? requirement.evidence : null,
+    related_source_id: requirement.related_source_id && hasCapability(requirement.related_source_id) ? requirement.related_source_id : undefined,
+  })) } }
+}
+
+async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse, principal: Principal, url: URL, id?: string) {
+  const { scope } = principal
+  if (!id && req.method === 'POST') return json(res, 201, await createTechnicalReview(scope, await readBody(req)))
+  if (!id && req.method === 'GET') {
+    const before = url.searchParams.get('before')
+    if (before && !reviewID.test(before)) throw new RequestError(400, '初审列表分页参数无效')
+    const { rows } = await pool.query(`SELECT ${reviewSummaryColumns} FROM customer_technical_reviews
+      WHERE scope=$1 AND ($2::text IS NULL OR input->>'customerKey'=$2)
+      AND ($3::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM customer_technical_reviews WHERE scope=$1 AND id=$3))
+      ORDER BY created_at DESC, id DESC LIMIT 21`, [scope, url.searchParams.get('customer'), before])
+    return json(res, 200, { records: rows.slice(0, 20), more: rows.length > 20 })
+  }
+  if (id && req.method === 'GET') {
+    const { rows } = await pool.query(`SELECT ${reviewSummaryColumns}, input->>'demand' AS demand,
+      archive_source AS "archiveSource", outcome FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
+    if (!rows.length) return json(res, 404, '未找到初审记录')
+    const record = rows[0]
+    return json(res, 200, { ...record, outcome: visibleReviewOutcome(record.outcome, principal.libraries) })
+  }
+  if (id && req.method === 'POST') {
+    const outcome: ReviewHistoryOutcome = await readBody(req)
+    if (!outcome || !['completed', 'failed', 'interrupted'].includes(outcome.status) ||
+      (outcome.status === 'failed' && (typeof outcome.error !== 'string' || outcome.error.length > 1000)) ||
+      (outcome.status === 'completed' && ('workbook' in outcome
+        ? !Array.isArray(outcome.workbook) || !outcome.workbook.length || outcome.workbook.some(row => !row?.source || !Array.isArray(row.metrics))
+        : !Array.isArray(outcome.references) || outcome.references.some(reference => !reference?.kind || (reference.kind === 'capability' && !reference.item)) ||
+          !Array.isArray(outcome.review?.requirements) || outcome.review.requirements.some(requirement => !requirement) ||
+          !Array.isArray(outcome.review?.questions)))) throw new RequestError(400, '技术初审结果格式无效')
+    const { rowCount } = await pool.query(`UPDATE customer_technical_reviews SET outcome=COALESCE(outcome, $3::jsonb)
+      WHERE scope=$1 AND id=$2`, [scope, id, outcome])
+    return rowCount ? json(res, 200, null) : json(res, 404, '未找到初审记录')
+  }
+  return json(res, 405, '不支持此操作')
+}
+
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost')
@@ -616,6 +703,10 @@ createServer(async (req, res) => {
     if (route === '/research-v2/refresh' && req.method === 'POST') {
       await startJob(principal, 'research-v2')
       return json(res, 202, null)
+    }
+    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+))?$/.exec(route)
+    if (reviewRoute && (!reviewRoute[1] || reviewID.test(reviewRoute[1]))) {
+      return await technicalReviewHistory(req, res, principal, url, reviewRoute[1])
     }
     if (route === '/brief') {
       const key = url.searchParams.get('customer')

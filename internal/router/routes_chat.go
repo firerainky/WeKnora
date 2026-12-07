@@ -166,7 +166,7 @@ func RegisterChatRoutes(r *gin.RouterGroup, handler *session.Handler, g *rbacGua
 
 	customerInsights := g.apiKeyGroup(r.Group("/customer-insights", g.Viewer()), apiKeyChat(apiKeyFullAccess()))
 	customerInsights.POST("/brief", handler.GenerateCustomerBrief)
-	customerInsights.POST("/solution", handler.GenerateCustomerSolution)
+	customerInsights.POST("/technical-review", handler.GenerateTechnicalReview)
 }
 
 // RegisterSandboxTerminalRoutes registers the interactive-terminal WebSocket.

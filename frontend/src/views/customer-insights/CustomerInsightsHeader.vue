@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
 
-defineProps<{ active: 'customers' | 'trends' | 'research' | 'research-v2'; title?: string }>()
+defineProps<{ active: 'customers' | 'review' | 'trends' | 'research' | 'research-v2'; title?: string }>()
 
 const route = useRoute()
 const pages = [
   { id: 'customers', label: '客户档案' },
+  { id: 'review', label: '技术初审' },
   { id: 'trends', label: '需求趋势' },
   { id: 'research', label: '研发洞察' },
   { id: 'research-v2', label: '研发洞察2.0' },
 ] as const
 
 function location(page: typeof pages[number]['id']) {
+  if (page === 'review') return { name: 'customerInsightTechnicalReview' }
   if (page === 'research-v2') return { name: 'customerResearchDashboard' }
   return {
     name: 'customerInsights',
