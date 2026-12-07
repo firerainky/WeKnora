@@ -76,11 +76,56 @@ export type ResearchDashboardFinding = {
   plan?: { topicId: string; action: string; deliverable: string; constraint: string; matchQuote?: string }
 }
 
+const searchText = (value: string) => value.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+const topicAliases: Record<string, string[]> = {
+  刻蚀: ['蚀刻', '刻蝕', 'etch', 'エッチング'], 溅射: ['sputter', 'スパッタ'], 成膜: ['沉积', 'deposition'],
+  inp: ['磷化铟', '磷化銦', 'indium phosphide'], sic: ['碳化硅', 'silicon carbide'], 蓝宝石: ['sapphire', 'サファイア'],
+}
+
+export function researchCollaborationPassage(evidence: ResearchDashboardEvidence, title: string, topic: string, proposed?: string) {
+  if (evidence.kind !== 'meeting' || title.trim().length < 2) return undefined
+  const chunks = proposed ? [proposed] : evidence.quote.split(/[\n。]+/).map(value => value.trim())
+  const meta = [evidence.reference.knowledge_title, evidence.reference.knowledge_filename].filter(Boolean).join(' ')
+  const attributed = searchText(meta).includes(searchText(title))
+  return chunks.find(quote => quote.length <= 420 && searchText(evidence.quote).includes(searchText(quote)) &&
+    !/^!?\[.*\]\(/.test(quote.trim()) && (attributed || searchText(quote).includes(searchText(title))) &&
+    topic.split(' · ').every(part => [part, ...(Object.hasOwn(topicAliases, searchText(part)) ? topicAliases[searchText(part)] : [])]
+      .some(term => {
+        if (/^[a-z][a-z0-9]+$/i.test(term) && !['etch', 'sputter'].includes(term.toLowerCase())) {
+          return new RegExp(`(?<![a-z0-9])${term}(?![a-z0-9])`, 'i').test(quote.normalize('NFKC'))
+        }
+        return searchText(quote).includes(searchText(term))
+      })))
+}
+
+export function archivedResearchCollaborations(snapshot: ResearchDashboardSnapshot, topics: ResearchDashboardTopic[]): ResearchDashboardFinding[] {
+  return snapshot.collaborations.flatMap(item => {
+    for (const topic of topics) {
+      const customerIds = item.evidenceIds.filter(id => topic.evidenceIds.includes(id))
+      if (!customerIds.length || topic.customers < 2 || !topic.metrics.length) continue
+      for (const source of snapshot.evidence.filter(source => item.evidenceIds.includes(source.id))) {
+        const matchQuote = researchCollaborationPassage(source, item.title, topic.label)
+        if (!matchQuote) continue
+        return [{ ...item, summary: `${item.title}的会议资料记载了${topic.label}相关工艺，可与当前客户需求逐项对照。`,
+          detail: '', evidenceIds: [...customerIds, source.id],
+          plan: { topicId: topic.id, matchQuote,
+            action: `从客户原文选定一个${topic.label}验证问题，与会议资料中的工艺条件对照，明确样片、测量方法和双方可提供的依据。`,
+            deliverable: '一页联合验证提纲，列出样片、对照条件、测量方法和双方待确认事项。',
+            constraint: '会议记录用于筛选候选方向，合作意向、设备条件及验收要求需另行确认。',
+          },
+        }]
+      }
+    }
+    return []
+  })
+}
+
 export function researchVerificationPlans(topics: ResearchDashboardTopic[]): ResearchDashboardFinding[] {
   return topics.filter(topic => topic.customers > 1 && topic.metrics.length && topic.evidenceIds.length)
     .slice(0, 3).map(topic => {
       const shared = topic.metrics.filter(metric => metric.customers > 1)
-      const metrics = (shared.length ? shared : topic.metrics).slice(0, 2)
+      const concrete = topic.metrics.filter(metric => metric.label.length <= 22 && metric.targets?.some(target => /\d|均匀|侧壁|粗糙|膜厚|折射|损伤/.test(target.label)))
+      const metrics = (shared.length ? shared : concrete.length ? concrete : topic.metrics).slice(0, 2)
       const names = metrics.map(metric => metric.label).join('、')
       return {
         id: `verification-${topic.id}`, title: `核对${topic.label}的验证条件`,

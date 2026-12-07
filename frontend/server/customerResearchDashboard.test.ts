@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { analyzeResearchDashboard } from './customerResearchDashboard'
-import { normalizeResearchMetrics } from '../src/views/customer-insights/researchDashboard'
+import { normalizeResearchMetrics, researchCollaborationPassage } from '../src/views/customer-insights/researchDashboard'
 import type { TrendRecord } from './customerTrendModel'
 
 const quote = '客户希望片内均匀性小于2%'
@@ -31,6 +31,14 @@ test('places different customer thresholds under the same metric without mixing 
   ], evidence)
   assert.deepEqual(metrics.map(metric => [metric.label, metric.customers]), [['片内均匀性', 2], ['片间均匀性', 1]])
   assert.deepEqual(metrics[0].targets.map(target => target.label), ['片内均匀性 < 2%', '片内均一性 ≤ 3%'])
+})
+
+test('requires a technical passage and independently attributable conference author', () => {
+  const source = { ...meeting, reference: { knowledge_filename: '某中心_会议报告.pdf' },
+    quote: '某大学参加会议，研究方向为存储器。\n单层PZT溅射工艺，最小厚度0.5μm' }
+  assert.equal(researchCollaborationPassage(source, '某中心', 'PZT · 溅射'), '单层PZT溅射工艺，最小厚度0.5μm')
+  assert.equal(researchCollaborationPassage(source, '某大学', 'PZT · 溅射'), undefined)
+  assert.equal(researchCollaborationPassage(source, '某中心', 'InP · 刻蚀'), undefined)
 })
 
 test('uses adjacent 90-day report windows and computes shares from deduplicated customer evidence', async () => {

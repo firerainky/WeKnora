@@ -10,7 +10,7 @@ import type { ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { SourceLocateRequest } from '@/utils/sourceLocator'
 import type { ArchiveFile } from './customerArchive'
 import {
-  normalizeResearchMetrics, researchDashboardPath, researchMetricLabel, researchVerificationPlans, type ResearchDashboardEvidence, type ResearchDashboardState,
+  archivedResearchCollaborations, normalizeResearchMetrics, researchDashboardPath, researchMetricLabel, researchVerificationPlans, type ResearchDashboardEvidence, type ResearchDashboardState,
 } from './researchDashboard'
 
 const dashboardRoute = { name: 'customerResearchDashboard' }
@@ -37,7 +37,11 @@ const primary = computed(() => sharedTopics.value[0])
 const sharedMetrics = computed(() => primary.value?.metrics.filter(metric => metric.customers > 1).slice(0, 4) ?? [])
 const topicScale = computed(() => Math.max(1, ...sharedTopics.value.map(topic => topic.customers)))
 const recommendations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.recommendations : researchVerificationPlans(sharedTopics.value))
-const collaborations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.collaborations : [])
+const collaborations = computed(() => {
+  const value = snapshot.value
+  if (!value) return []
+  return value.findingsVersion === 2 ? value.collaborations : archivedResearchCollaborations(value, sharedTopics.value)
+})
 const section = computed(() => route.params.section)
 const running = computed(() => state.value.job?.state === 'running')
 const jobStatus = computed(() => {
