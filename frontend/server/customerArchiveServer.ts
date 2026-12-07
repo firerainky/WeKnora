@@ -9,7 +9,7 @@ import { analyzeResearch } from './customerResearchModel'
 import type { ResearchReviewSource, ResearchSnapshot } from '../src/views/customer-insights/researchIssues'
 import { analyzeTrends, type TrendRecord } from './customerTrendModel'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
-import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/demandTrends'
+import { trendCoverage, type TrendSnapshot, type TrendSource } from '../src/views/customer-insights/demandTrends'
 import { analyzeResearchDashboard } from './customerResearchDashboard'
 import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
 import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
@@ -411,7 +411,8 @@ async function refreshTrends(principal: Principal, job: ArchiveJob) {
   if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
     throw new Error('分析期间源文件已更新，请重新分析')
   }
-  await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, leadCustomers, leadRows, reportRows, skippedSources, demands }, job)
+  const coverage = trendCoverage(records.map(record => record.source), skippedSources)
+  await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, leadCustomers, leadRows, reportRows, skippedSources, coverage, demands }, job)
 }
 
 async function refreshResearch(principal: Principal, job: ArchiveJob) {

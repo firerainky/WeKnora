@@ -48,7 +48,7 @@ test('uses cross-batch report evidence to resolve an earlier intermediary lead a
   assert.equal(firstTrendDate(demand), '2026-04-01')
   assert.equal(firstTrendLabelDate(demand, 'materials', 'tin'), '2026-05-01')
   assert.deepEqual(demand.observations.map(observation => observation.source.id), ['lead', 'report', 'followup'])
-  assert.deepEqual(rankTrends(demands, 'all', 'pairs').map(row => [row.label, row.customers.size, row.demands.length]), [['TiN × 磁控溅射', 1, 1]])
+  assert.deepEqual(rankTrends(demands, 'all', 'pairs').map(row => [row.label, row.customers.size, row.demands.length]), [['TiN × 溅射', 1, 1]])
   assert.equal(rankTrends(demands, 'lead', 'materials').length, 0)
 })
 

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { demandStatus, firstTrendDate, firstTrendLabelDate, rankTrends, trendDimensions, type TrendDemand, type TrendDimension, type TrendFilter, type TrendSource, type TrendState } from './demandTrends'
+import { demandStatus, firstTrendDate, firstTrendLabelDate, monthlyDemandTrend, rankTrends, trendActivity, trendDimensions, trendObservations, type TrendDemand, type TrendDimension, type TrendFilter, type TrendSource, type TrendState } from './demandTrends'
 
 const props = defineProps<{ state: TrendState; loading: boolean; starting: boolean; error: string; leadCount: number | null }>()
 const emit = defineEmits<{ start: []; source: [source: TrendSource] }>()
 const source = ref<TrendFilter>('all')
 const month = ref('')
 const selection = ref<{ dimension: TrendDimension; key: string }>()
-const list = ref<'confirmed' | 'interest' | 'review'>('confirmed')
+const list = ref<'confirmed' | 'progress' | 'interest' | 'review'>('confirmed')
 const detailPanel = ref<HTMLElement>()
 const limit = ref(20)
 const sourceOptions = [{ value: 'all', label: '全部来源' }, { value: 'lead', label: '展会线索' }, { value: 'report', label: '营业报告' }] as const
@@ -17,12 +17,7 @@ const firstDates = computed(() => new Map(demands.value.map(demand => [demand.id
 const status = computed(() => new Map(demands.value.map(demand => [demand.id, demandStatus(demand, source.value)])))
 
 function observations(demand: TrendDemand) {
-  return demand.observations.filter(item => source.value === 'all' || item.source.kind === source.value)
-}
-
-function demandMonth(demand: TrendDemand) {
-  const date = firstDates.value.get(demand.id) || observations(demand).map(item => item.source.date).filter(Boolean).sort()[0]
-  return date?.slice(0, 7) ?? ''
+  return trendObservations(demand, source.value, month.value)
 }
 
 function countMonths(dates: string[]) {
@@ -42,25 +37,29 @@ function countMonths(dates: string[]) {
   return result
 }
 const allConfirmed = computed(() => demands.value.filter(demand => status.value.get(demand.id) === 'confirmed'))
-const monthly = computed(() => countMonths(allConfirmed.value.map(demand => firstDates.value.get(demand.id) ?? '')))
-const monthOptions = computed(() => [...new Set([...monthly.value.map(item => item.month), ...demands.value
-  .filter(demand => status.value.get(demand.id) !== 'hidden').map(demandMonth).filter(Boolean)])].sort().reverse())
-const periodDemands = computed(() => demands.value.filter(demand => !month.value || demandMonth(demand) === month.value))
-const confirmed = computed(() => periodDemands.value.filter(demand => status.value.get(demand.id) === 'confirmed'))
-const interest = computed(() => periodDemands.value.filter(demand => status.value.get(demand.id) === 'interest'))
+const monthly = computed(() => monthlyDemandTrend(demands.value, source.value, snapshot.value?.coverage))
+const monthOptions = computed(() => [...monthly.value].reverse().map(item => item.month))
+const activity = computed(() => new Map(allConfirmed.value.map(demand =>
+  [demand.id, trendActivity(demand, source.value, month.value, firstDates.value.get(demand.id))])))
+const confirmed = computed(() => month.value ? allConfirmed.value.filter(demand => activity.value.get(demand.id) === 'new') : allConfirmed.value)
+const progressed = computed(() => allConfirmed.value.filter(demand => activity.value.get(demand.id) === 'progress'))
+const periodDemands = computed(() => demands.value.filter(demand => observations(demand).length))
+const interest = computed(() => periodDemands.value.filter(demand => demandStatus({ ...demand, observations: observations(demand) }, 'all') === 'interest'))
 const review = computed(() => periodDemands.value.filter(demand => status.value.get(demand.id) === 'review'))
+const selectedMonth = computed(() => monthly.value.find(item => item.month === month.value))
 const rankings = computed(() => trendDimensions.filter(({ key }) => key !== 'applications' || demands.value.some(demand =>
-  demand.observations.some(item => item.applications.length))).map(({ key, title }) => ({ key, title, rows: rankTrends(confirmed.value, source.value, key) })))
+  demand.observations.some(item => item.applications.length))).map(({ key, title }) => ({ key, title, rows: rankTrends(confirmed.value, source.value, key, month.value) })))
 const selected = computed(() => rankings.value.find(ranking => ranking.key === selection.value?.dimension)?.rows
   .find(row => row.key === selection.value?.key))
 const selectedMonthly = computed(() => {
   const filter = selection.value
   if (!filter) return []
   const row = rankTrends(allConfirmed.value, source.value, filter.dimension).find(item => item.key === filter.key)
-  return countMonths(row?.demands.map(demand => firstTrendLabelDate(demand, filter.dimension, filter.key)) ?? [])
+  return countMonths(row?.demands.map(demand => firstTrendLabelDate(demand, filter.dimension, filter.key, source.value)) ?? [])
 })
 const selectedMonthMax = computed(() => Math.max(1, ...selectedMonthly.value.map(row => row.count)))
-const details = computed(() => list.value === 'review' ? review.value : list.value === 'interest' ? interest.value : selected.value?.demands ?? confirmed.value)
+const details = computed(() => list.value === 'review' ? review.value : list.value === 'interest' ? interest.value
+  : list.value === 'progress' ? progressed.value : selected.value?.demands ?? confirmed.value)
 const customerCount = computed(() => new Set(confirmed.value.map(demand => demand.customerId)).size)
 
 function selectRanking(dimension: TrendDimension, key: string) {
@@ -115,14 +114,17 @@ watch([selection, list], () => { limit.value = 20 })
     <section class="ucip-panel panel">
       <div class="row filters">
         <label>资料来源 <select v-model="source"><option v-for="option in sourceOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
-        <label>需求月份 <select v-model="month"><option value="">全部月份</option><option v-for="item in monthOptions" :key="item" :value="item">{{ item }}</option></select></label>
+        <label>统计月份 <select v-model="month"><option value="">全部月份</option><option v-for="item in monthOptions" :key="item" :value="item">{{ item }}</option></select></label>
       </div>
       <dl class="stats">
-        <div><dt>展会线索客户数</dt><dd>{{ snapshot.leadCustomers }}</dd></div>
-        <div><dt>明确需求客户数</dt><dd>{{ customerCount }}</dd></div>
         <div><dt>{{ month ? '当月新增需求数' : '明确需求数' }}</dt><dd>{{ confirmed.length }}</dd></div>
+        <div><dt>涉及客户</dt><dd>{{ customerCount }}</dd></div>
+        <div><dt>有进展的需求</dt><dd>{{ progressed.length }}</dd></div>
+        <div><dt>待确认</dt><dd>{{ review.length }}</dd></div>
       </dl>
-      <p class="muted">展会线索客户数为原表全量去重。来源筛选按需求的证据来源，新增月份按需求跨来源首次明确记录。</p>
+      <p class="muted" v-if="selectedMonth?.records === 0">该来源在本月没有资料覆盖。</p>
+      <p class="muted" v-else-if="selectedMonth?.records != null">本月 {{ selectedMonth.records }} 条资料，{{ selectedMonth.skipped }} 条待处理。</p>
+      <p class="muted">新增按跨来源首次明确的日期计数。进展按后续记录的日期计数；按月柱形比较时，同一需求当月最多计一次。</p>
     </section>
 
     <div class="rankings">
@@ -139,7 +141,8 @@ watch([selection, list], () => { limit.value = 20 })
       <div class="row">
         <h2>{{ list === 'confirmed' && selected ? selected.label : '需求明细' }}</h2>
         <div class="list-tabs">
-          <button type="button" :aria-pressed="list === 'confirmed'" @click="list = 'confirmed'; selection = undefined">明确需求 {{ confirmed.length }}</button>
+          <button type="button" :aria-pressed="list === 'confirmed'" @click="list = 'confirmed'; selection = undefined">{{ month ? '新增需求' : '明确需求' }} {{ confirmed.length }}</button>
+          <button type="button" :aria-pressed="list === 'progress'" @click="list = 'progress'; selection = undefined">有进展 {{ progressed.length }}</button>
           <button type="button" :aria-pressed="list === 'interest'" @click="list = 'interest'; selection = undefined">初步兴趣 {{ interest.length }}</button>
           <button type="button" :aria-pressed="list === 'review'" @click="list = 'review'; selection = undefined">待确认 {{ review.length }}</button>
         </div>
