@@ -72,3 +72,18 @@ test('repairs a product citation within the same row and preserves the original 
   assert.match(original.quote, /SME‐200MB/)
   assert.throws(() => job.validate({ ...labels, products: [{ ...product, model: 'SEM-200MB', source_field: 'model' }] }), /与原文不符/)
 })
+
+test('does not turn process names into products and keeps explicitly named equipment', async () => {
+  const row = { ...report, details: '客户讨论 sputter，并评估 Etching 和 Etching equipment，另评估 SIH-1600B。' }
+  const job = prepareCustomerOverview({ ...company, reports: [row] }, await readOverviewOptions())
+  const product = { ...evidence, relationship: '评估' }
+  const result = job.validate({ ...labels, products: [
+    { ...product, model: '', category: 'sputter' },
+    { ...product, model: 'Etching', category: '刻蚀设备' },
+    { ...product, model: 'Etching', category: 'Etching equipment' },
+    { ...product, model: 'SIH-1600B', category: 'sputter' },
+  ] })
+  assert.deepEqual(result.products.map(({ model, category }) => [model, category]), [
+    ['', 'Etching equipment'], ['SIH-1600B', ''],
+  ])
+})

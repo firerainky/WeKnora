@@ -19,6 +19,13 @@ export type CustomerActivity = ActivityFields & (
   | { kind: 'report'; source: SalesReport }
 )
 
+const processLabel = /^(?:(?:(?:magnetron|reactive|rf|dc) )?sputter(?:ing)?|(?:(?:dry|wet|plasma|icp|rie|icp[- ]rie) )?etch(?:ing)?|(?:磁控|反应|射频|直流)?[溅濺]射|(?:干法|乾法|湿法|濕法|等离子|icp ?|rie ?)?(?:刻[蚀蝕]|[蚀蝕]刻)|(?:磁控)?スパッタ(?:リング)?|(?:ドライ|ウェット|プラズマ|icp ?|rie ?)?エッチング)$/i
+
+export function isProcessOnlyProductLabel(value: string) {
+  return value.normalize('NFKC').split(/\s*(?:[/&+・、]|\band\b)\s*/i)
+    .every(part => processLabel.test(part.trim().replace(/\s+/g, ' ')))
+}
+
 export function latestCustomerProgress(company: ArchivedCompany) {
   const reportDate = (report: SalesReport) => report.activityDate || report.reportDate
   const report = company.reports.reduce<SalesReport | undefined>((latest, item) =>
@@ -50,7 +57,9 @@ export function buildCustomerProfile(company: InsightCompany) {
   const products = new Map<string, string>()
   const endCustomers = new Map<string, string>()
   for (const activity of activities) {
-    for (const product of activity.products) products.set(normalizeCompany(product), product)
+    for (const product of activity.products) {
+      if (!isProcessOnlyProductLabel(product)) products.set(normalizeCompany(product), product)
+    }
     const endCustomer = normalizeCompany(activity.endCustomer)
     if (endCustomer && endCustomer !== company.key) endCustomers.set(endCustomer, activity.endCustomer)
   }
