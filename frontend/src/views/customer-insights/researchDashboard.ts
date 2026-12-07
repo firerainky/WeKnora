@@ -7,7 +7,7 @@ export const researchDashboardPath = `${archivePath}/research-v2`
 
 export type ResearchDashboardEvidence =
   | { id: string; kind: 'row'; source: TrendSource; quote: string }
-  | { id: string; kind: 'meeting' | 'capability'; reference: KnowledgeReferenceLike; quote: string }
+  | { id: string; kind: 'meeting' | 'capability'; reference: KnowledgeReferenceLike; quote: string; topicIds?: string[] }
 
 export type ResearchDashboardMetric = {
   id: string
@@ -73,6 +73,27 @@ export type ResearchDashboardFinding = {
   summary: string
   detail: string
   evidenceIds: string[]
+  plan?: { topicId: string; action: string; deliverable: string; constraint: string; matchQuote?: string }
+}
+
+export function researchVerificationPlans(topics: ResearchDashboardTopic[]): ResearchDashboardFinding[] {
+  return topics.filter(topic => topic.customers > 1 && topic.metrics.length && topic.evidenceIds.length)
+    .slice(0, 3).map(topic => {
+      const shared = topic.metrics.filter(metric => metric.customers > 1)
+      const metrics = (shared.length ? shared : topic.metrics).slice(0, 2)
+      const names = metrics.map(metric => metric.label).join('、')
+      return {
+        id: `verification-${topic.id}`, title: `核对${topic.label}的验证条件`,
+        summary: `当期有 ${topic.customers} 家客户涉及该主题，先核对${names}的客户口径。`,
+        detail: '', evidenceIds: [...new Set(metrics.flatMap(metric => metric.evidenceIds))].slice(0, 8),
+        plan: {
+          topicId: topic.id,
+          action: `从客户原文逐项记录${names}的样片、测量方法和验收条件，再与可用工艺资料对照。`,
+          deliverable: '按客户列出目标、测量条件和待补证据的验证清单。',
+          constraint: shared.length ? '共性指标下的目标可能不同，验收值按客户分别保留。' : '客户关注点分别记录，先确认哪些指标可以共用验证条件。',
+        },
+      }
+    })
 }
 
 export type ResearchDashboardSnapshot = {
@@ -87,6 +108,7 @@ export type ResearchDashboardSnapshot = {
   files: ArchiveFile[]
   evidence: ResearchDashboardEvidence[]
   lookup: 'complete' | 'unavailable' | 'partial'
+  findingsVersion?: number
 }
 
 export type ResearchDashboardPhase = 'loading' | 'extracting' | 'retrieving' | 'synthesizing'

@@ -10,7 +10,7 @@ import type { ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { SourceLocateRequest } from '@/utils/sourceLocator'
 import type { ArchiveFile } from './customerArchive'
 import {
-  normalizeResearchMetrics, researchDashboardPath, researchMetricLabel, type ResearchDashboardEvidence, type ResearchDashboardState,
+  normalizeResearchMetrics, researchDashboardPath, researchMetricLabel, researchVerificationPlans, type ResearchDashboardEvidence, type ResearchDashboardState,
 } from './researchDashboard'
 
 const dashboardRoute = { name: 'customerResearchDashboard' }
@@ -34,6 +34,8 @@ const sharedTopics = computed(() => topics.value.filter(topic => topic.customers
 const specificSignals = computed(() => topics.value.filter(topic => topic.customers === 1 &&
   topic.metrics.some(metric => metric.targets?.some(target => /\d\s*(?:%|°|[μµu]m|nm|mm|℃|sccm|Pa|keV)/i.test(target.label)))).slice(0, 4))
 const primary = computed(() => sharedTopics.value[0])
+const recommendations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.recommendations : researchVerificationPlans(sharedTopics.value))
+const collaborations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.collaborations : [])
 const section = computed(() => route.params.section)
 const running = computed(() => state.value.job?.state === 'running')
 const jobStatus = computed(() => {
@@ -55,10 +57,11 @@ const selectedMetric = computed(() => {
     (original && metric.label === researchMetricLabel(original.label)))
 })
 const selectedFinding = computed(() => {
-  if (section.value === 'recommendation') return snapshot.value?.recommendations.find(item => item.id === route.params.id)
-  if (section.value === 'collaboration') return snapshot.value?.collaborations.find(item => item.id === route.params.id)
+  if (section.value === 'recommendation') return recommendations.value.find(item => item.id === route.params.id)
+  if (section.value === 'collaboration') return collaborations.value.find(item => item.id === route.params.id)
 })
-const brief = computed(() => section.value === 'brief' ? snapshot.value?.brief ?? [] : [])
+const briefItems = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.brief : recommendations.value)
+const brief = computed(() => section.value === 'brief' ? briefItems.value : [])
 const detailTitle = computed(() => selectedMetric.value?.label || selectedTopic.value?.label ||
   selectedFinding.value?.title || (section.value === 'brief' ? '研发建议简报' : '洞察详情'))
 const detailEvidence = computed(() => {
@@ -225,7 +228,7 @@ onBeforeUnmount(() => {
           <div>
             <h2 id="analysis-title">最近90天客户需求分析</h2>
             <p>综合展会线索、营业报告和技术资料，识别研发需求，辅助工艺验证、Recipe 补强和跨团队协作。</p>
-            <RouterLink v-if="snapshot?.brief.length" class="ucip-cover-action" :to="details('brief')">查看研发建议简报</RouterLink>
+            <RouterLink v-if="briefItems.length" class="ucip-cover-action" :to="details('brief')">查看研发建议简报</RouterLink>
             <button v-else class="ucip-cover-action" type="button" :disabled="loading || starting || running" @click="start">
               生成研发建议简报
             </button>
@@ -276,14 +279,13 @@ onBeforeUnmount(() => {
         <div class="panels">
           <section class="ucip-panel panel findings" aria-labelledby="recommendations-title">
             <header class="panel-heading">
-              <div><h2 id="recommendations-title">AI建议</h2><p class="kicker">RECOMMEND</p></div>
-              <span class="panel-tag">技术企划优先项</span>
+              <div><h2 id="recommendations-title">研发验证建议</h2></div>
             </header>
-            <ul v-if="snapshot?.recommendations.length">
-              <li v-for="item in snapshot.recommendations" :key="item.id">
+            <ul v-if="recommendations.length">
+              <li v-for="item in recommendations" :key="item.id">
                 <RouterLink :to="details('recommendation', item.id)" class="finding">
                   <span class="check" aria-hidden="true">✓</span>
-                  <div><h3>{{ item.title }}</h3><p>{{ item.summary }}</p></div>
+                  <div><h3>{{ item.title }}</h3><p>{{ item.summary }}</p><p v-if="item.plan"><strong>拟交付</strong> {{ item.plan.deliverable }}</p></div>
                 </RouterLink>
               </li>
             </ul>
@@ -292,18 +294,17 @@ onBeforeUnmount(() => {
 
           <section class="ucip-panel panel findings" aria-labelledby="collaborations-title">
             <header class="panel-heading">
-              <div><h2 id="collaborations-title">潜在产学研合作机会</h2><p class="kicker">POTENTIAL ACADEMIC COLLABORATION</p></div>
-              <span class="panel-tag">相关研究课题组</span>
+              <div><h2 id="collaborations-title">潜在产学研合作机会</h2></div>
             </header>
-            <ul v-if="snapshot?.collaborations.length">
-              <li v-for="item in snapshot.collaborations" :key="item.id">
+            <ul v-if="collaborations.length">
+              <li v-for="item in collaborations" :key="item.id">
                 <RouterLink :to="details('collaboration', item.id)" class="finding">
-                  <div><h3>{{ item.title }}</h3><p>{{ item.summary }}</p></div>
+                  <div><h3>{{ item.title }}</h3><p>{{ item.summary }}</p><p v-if="item.plan"><strong>拟合作验证</strong> {{ item.plan.action }}</p></div>
                   <span class="collaboration-tag">候选合作</span>
                 </RouterLink>
               </li>
             </ul>
-            <p v-else class="empty">{{ snapshot ? '暂未找到同时有客户需求和专家会议资料支持的合作机会。' : '分析完成后将在此列出有资料依据的合作机会。' }}</p>
+            <p v-else class="empty">{{ snapshot && snapshot.findingsVersion !== 2 ? '重新分析后将按客户课题与会议原文核对合作方向。' : snapshot ? '暂未找到客户需求与会议研究方向直接对应的合作机会。' : '分析完成后将在此列出有资料依据的合作机会。' }}</p>
             <p v-if="snapshot?.topics.length && snapshot.lookup !== 'complete'" class="empty">
               {{ snapshot.lookup === 'partial' ? '部分专家会议或工艺能力资料未能检索。' : '专家会议与工艺能力资料暂不可检索。' }}
             </p>
@@ -363,13 +364,20 @@ onBeforeUnmount(() => {
           </template>
           <template v-else-if="selectedFinding">
             <p class="finding-summary">{{ selectedFinding.summary }}</p>
-            <p>{{ selectedFinding.detail }}</p>
+            <dl v-if="selectedFinding.plan" class="finding-plan">
+              <div v-if="selectedFinding.plan.matchQuote"><dt>技术匹配依据</dt><dd>“{{ selectedFinding.plan.matchQuote }}”</dd></div>
+              <div><dt>验证动作</dt><dd>{{ selectedFinding.plan.action }}</dd></div>
+              <div><dt>预期交付</dt><dd>{{ selectedFinding.plan.deliverable }}</dd></div>
+              <div><dt>适用范围与缺口</dt><dd>{{ selectedFinding.plan.constraint }}</dd></div>
+            </dl>
+            <p v-else>{{ selectedFinding.detail }}</p>
           </template>
           <div v-else-if="brief.length" class="brief">
             <article v-for="item in brief" :key="item.id">
               <h3>{{ item.title }}</h3>
               <p class="finding-summary">{{ item.summary }}</p>
-              <p>{{ item.detail }}</p>
+              <template v-if="item.plan"><p>{{ item.plan.action }}</p><p><strong>拟交付</strong> {{ item.plan.deliverable }}</p></template>
+              <p v-else>{{ item.detail }}</p>
               <a v-for="id in item.evidenceIds" :key="id" class="inline-action citation" :href="'#source-' + id"
                 @click.prevent="main?.querySelector('#source-' + id)?.scrollIntoView({ block: 'nearest' })">
                 [{{ detailEvidence.findIndex(source => source.id === id) + 1 }}]
@@ -456,6 +464,8 @@ button:disabled { opacity: .55; cursor: default; }
 .detail-stat { margin-top: 12px; color: var(--teal); font-size: 29px; font-weight: 800; }
 .metric-links { display: flex; flex-wrap: wrap; margin-top: 14px; }
 .finding-summary { margin-top: 12px; font-weight: 700; }
+.finding-plan { display: grid; gap: 12px; margin-top: 16px; }
+.finding-plan dt { color: var(--teal); font-weight: 700; }
 .brief { display: grid; gap: 16px; margin-top: 12px; }
 .brief article { padding: 15px; border: 1px solid var(--border); border-radius: 14px; background: var(--ucip-paper); }
 .citation { margin-right: 6px; font-size: 12px; }

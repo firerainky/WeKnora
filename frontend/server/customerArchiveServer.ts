@@ -446,16 +446,16 @@ async function researchV2References(principal: Principal, topics: ResearchDashbo
   })
   const requests = topics.flatMap(topic => libraries.map(async library => {
     const query = [topic.label, ...topic.metrics.slice(0, 2).map(metric => metric.label),
-      library.kind === 'meeting' ? '教授 高校 课题组 合作 研究方向' : '工艺能力 Recipe 验证条件'].join(' ')
+      library.kind === 'meeting' ? '高校 课题组 研究方向 合作验证' : '实测 工艺能力 Recipe 测量 验证条件'].join(' ')
     const result = await upstreamJSON('/knowledge-search', principal.headers, {
-      query, knowledge_base_ids: [library.id], match_count: 2,
+      query, knowledge_base_ids: [library.id], match_count: 4,
     })
     if (!Array.isArray(result.data)) throw new Error('知识检索结果格式无效')
     return (result.data as KnowledgeReferenceLike[]).flatMap(reference => {
       if (!reference.id || !reference.knowledge_id || reference.knowledge_base_id !== library.id ||
         typeof reference.content !== 'string' || !reference.content.trim()) return []
       const quote = reference.content.trim().slice(0, 1000)
-      return [{ id: digest(JSON.stringify([library.id, reference.id])), kind: library.kind,
+      return [{ id: digest(JSON.stringify([library.id, reference.id])), kind: library.kind, topicIds: [topic.id],
         reference: {
           id: reference.id, knowledge_id: reference.knowledge_id, knowledge_base_id: library.id,
           knowledge_title: reference.knowledge_title, knowledge_filename: reference.knowledge_filename,
@@ -469,7 +469,13 @@ async function researchV2References(principal: Principal, topics: ResearchDashbo
   const lookup = !available.length ? 'unavailable'
     : available.length < requests.length || new Set(libraries.map(library => library.kind)).size < 2 ? 'partial'
     : 'complete'
-  const evidence = [...new Map(available.flatMap(result => result.value).map(item => [item.id, item])).values()]
+  const evidenceById = new Map<string, (typeof available)[number]['value'][number]>()
+  for (const { value } of available) for (const item of value) {
+    const existing = evidenceById.get(item.id)
+    if (existing) existing.topicIds.push(...item.topicIds.filter(id => !existing.topicIds.includes(id)))
+    else evidenceById.set(item.id, item)
+  }
+  const evidence = [...evidenceById.values()]
   return { lookup, evidence } satisfies {
     lookup: ResearchDashboardSnapshot['lookup']
     evidence: Exclude<ResearchDashboardEvidence, { kind: 'row' }>[]

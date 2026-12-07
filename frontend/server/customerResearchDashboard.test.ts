@@ -17,7 +17,8 @@ const records = [
   row('3', 'B公司', '2026-04-10'), row('4', 'A公司', '2026-01-30'),
   row('5', 'A公司', '2025-10-01'), row('6', 'C公司', ''), row('7', 'D公司', '2027-01-01'),
 ]
-const finding = { title: '验证均匀性', summary: '安排工艺验证', detail: '核对条件后安排样片验证', evidence_ids: ['R1'] }
+const finding = { title: '验证均匀性', summary: '客户需要核实 InP 刻蚀均匀性', detail: '核对条件后安排样片验证', evidence_ids: ['R1'] }
+const validationPlan = { ...finding, action: '核对片内均匀性测量位置后进行样片验证', deliverable: '带测量条件的样片验证记录', constraint: '样片条件仍需与客户核对' }
 const extract = (input: unknown, metric = '片内均匀性 < 2%') =>
   (input as { id: number }[]).map(({ id }) => ({ id, items: [{ material: 'InP', process: '刻蚀', metric, quote }] }))
 
@@ -36,13 +37,13 @@ test('uses adjacent 90-day report windows and computes shares from deduplicated 
   const phases: string[] = []
   const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
     if (Array.isArray(input)) return validate(extract(input))
-    const { evidence } = input as { evidence: { id: string; kind: string }[] }
+    const { evidence, topics } = input as { evidence: { id: string; kind: string }[]; topics: { id: string }[] }
     const reference = evidence.find(item => item.kind === 'meeting')!
     return validate({
-      recommendations: [finding], brief: [finding],
-      collaborations: [{ ...finding, title: '某大学', evidence_ids: ['R1', reference.id] }],
+      recommendations: [{ ...validationPlan, topic_id: topics[0].id }], brief: [finding],
+      collaborations: [{ ...validationPlan, topic_id: topics[0].id, title: '某大学', match_quote: meeting.quote, evidence_ids: ['R1', reference.id] }],
     })
-  }, async () => ({ lookup: 'complete', evidence: [meeting] }), async work => { phases.push(work.phase!) })
+  }, async topics => ({ lookup: 'complete', evidence: [{ ...meeting, topicIds: [topics[0].id] }] }), async work => { phases.push(work.phase!) })
 
   assert.deepEqual(result.period, {
     start: '2026-01-31', end: '2026-04-30', priorStart: '2025-11-02', priorEnd: '2026-01-30', comparable: true,
@@ -53,6 +54,8 @@ test('uses adjacent 90-day report windows and computes shares from deduplicated 
   assert.equal(result.topics[0].metrics[0].customers, 2)
   assert.equal(result.topics[0].metrics[0].evidenceIds.length, 3)
   assert.equal(result.collaborations[0].evidenceIds[1], 'meeting')
+  assert.equal(result.collaborations[0].plan?.matchQuote, meeting.quote)
+  assert.equal(result.recommendations[0].plan?.deliverable, validationPlan.deliverable)
   assert.deepEqual([...new Set(phases)], ['extracting', 'retrieving', 'synthesizing'])
 })
 
@@ -64,16 +67,17 @@ test('rejects invented targets and collaborators', async () => {
 
   const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
     if (Array.isArray(input)) return validate(extract(input))
-    const { evidence } = input as { evidence: { id: string; kind: string }[] }
+    const { evidence, topics } = input as { evidence: { id: string; kind: string }[]; topics: { id: string }[] }
     const reference = evidence.find(item => item.kind === 'meeting')!
     return validate({
       recommendations: [], brief: [finding],
       collaborations: [
-        { ...finding, title: '资料中没有的大学', evidence_ids: ['R1', reference.id] },
-        { ...finding, title: '某大学（拟开展打样）', evidence_ids: ['R1', reference.id] },
+        { ...validationPlan, topic_id: topics[0].id, title: '资料中没有的大学', match_quote: meeting.quote, evidence_ids: ['R1', reference.id] },
+        { ...validationPlan, topic_id: topics[0].id, title: '某大学', match_quote: '某大学开展', evidence_ids: ['R1', reference.id] },
+        { ...validationPlan, topic_id: topics[0].id, title: '某大学', match_quote: meeting.quote, evidence_ids: ['R1', reference.id] },
       ],
     })
-  }, async () => ({ lookup: 'complete', evidence: [meeting] }), async () => {})
+  }, async topics => ({ lookup: 'complete', evidence: [{ ...meeting, topicIds: [topics[0].id] }] }), async () => {})
 
   assert.deepEqual(result.collaborations.map(item => item.title), ['某大学'])
   assert.equal(result.brief.length, 1)
@@ -94,4 +98,20 @@ test('omits growth when a comparison row fails validation, while retaining curre
   assert.equal(result.counts.unreviewed, 2)
   assert.equal(result.topics[0].growth, null)
   assert.equal(result.topics[0].customers, 2)
+})
+
+test('keeps topic results and uses an evidence-backed verification plan when synthesis provides no valid action', async () => {
+  const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
+    if (Array.isArray(input)) return validate(extract(input))
+    const { topics } = input as { topics: { id: string }[] }
+    return validate({
+      recommendations: [{ ...validationPlan, topic_id: topics[0].id, action: '验证客户未写出的目标 < 0.2%' }],
+      collaborations: [], brief: [],
+    })
+  }, async () => ({ lookup: 'unavailable', evidence: [] }), async () => {})
+  assert.equal(result.topics[0].customers, 2)
+  assert.equal(result.recommendations.length, 1)
+  assert.match(result.recommendations[0].id, /^verification-/)
+  assert.equal(result.collaborations.length, 0)
+  assert.deepEqual(result.brief, result.recommendations)
 })
