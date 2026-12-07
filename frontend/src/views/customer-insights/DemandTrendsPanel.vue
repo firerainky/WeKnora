@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import DemandMonthlyChart from './DemandMonthlyChart.vue'
 import { demandStatus, firstTrendDate, firstTrendLabelDate, monthlyDemandTrend, rankTrends, trendActivity, trendDimensions, trendObservations, type TrendDemand, type TrendDimension, type TrendFilter, type TrendSource, type TrendState } from './demandTrends'
 
 const props = defineProps<{ state: TrendState; loading: boolean; starting: boolean; error: string; leadCount: number | null }>()
@@ -68,6 +69,10 @@ function selectRanking(dimension: TrendDimension, key: string) {
   if (selection.value) detailPanel.value?.scrollIntoView({ block: 'start' })
 }
 
+function selectMonth(value: string) {
+  month.value = month.value === value ? '' : value
+}
+
 function title(demand: TrendDemand) {
   const items = observations(demand)
   return (items.find(item => item.stage === 'confirmed') || items[0])?.title
@@ -82,16 +87,11 @@ watch([selection, list], () => { limit.value = 20 })
   <section class="ucip-cover trends-cover">
     <div>
       <h2>需求趋势分析</h2>
-      <p v-if="snapshot">发布于 {{ new Date(snapshot.publishedAt).toLocaleString('zh-CN') }}</p>
+      <p v-if="snapshot">{{ snapshot.leadRows }} 条展会线索 · {{ snapshot.reportRows }} 条营业报告 · 发布于 {{ new Date(snapshot.publishedAt).toLocaleString('zh-CN') }}</p>
       <p v-else-if="leadCount !== null">展会线索客户数 {{ leadCount }}</p>
       <p v-else>分析展会线索和 UCH 营业报告中的客户需求。</p>
       <t-button class="ucip-cover-action" :loading="starting" :disabled="state.job?.state === 'running'" @click="emit('start')">{{ snapshot ? '重新分析' : '生成趋势分析' }}</t-button>
     </div>
-    <dl v-if="snapshot" class="ucip-cover-stats">
-      <div><dt>展会线索</dt><dd>{{ snapshot.leadRows }}</dd></div>
-      <div><dt>营业报告</dt><dd>{{ snapshot.reportRows }}</dd></div>
-      <div><dt>明确需求</dt><dd>{{ allConfirmed.length }}</dd></div>
-    </dl>
   </section>
   <p v-if="error" class="ucip-panel panel" role="alert">{{ error }}</p>
   <p v-if="state.job?.state === 'running'" class="ucip-panel panel muted" role="status">{{ state.job.total ? `正在分析 · ${state.job.done} / ${state.job.total}` : '正在读取源资料…' }}</p>
@@ -99,18 +99,6 @@ watch([selection, list], () => { limit.value = 20 })
   <p v-if="!snapshot && loading" class="ucip-panel panel muted" role="status">正在读取已发布分析…</p>
 
   <template v-if="snapshot">
-    <section v-if="snapshot.skippedSources?.length" class="ucip-panel panel" role="status">
-      <h2>部分资料待处理</h2>
-      <p>已分析 {{ snapshot.leadRows + snapshot.reportRows - snapshot.skippedSources.length }} / {{ snapshot.leadRows + snapshot.reportRows }} 条资料。以下 {{ snapshot.skippedSources.length }} 条未通过模型校验，暂未计入需求榜单。重新分析时会重试。</p>
-      <details>
-        <summary>查看待处理的原表行</summary>
-        <ul>
-          <li v-for="item in snapshot.skippedSources" :key="item.id">
-            <button class="link" type="button" @click="emit('source', item)">{{ snapshot.files.find(file => file.id === item.documentId)?.name || item.kind }} · {{ item.sheet }} 第 {{ item.row }} 行</button>
-          </li>
-        </ul>
-      </details>
-    </section>
     <section class="ucip-panel panel">
       <div class="row filters">
         <label>资料来源 <select v-model="source"><option v-for="option in sourceOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
@@ -123,9 +111,17 @@ watch([selection, list], () => { limit.value = 20 })
         <div><dt>待确认</dt><dd>{{ review.length }}</dd></div>
       </dl>
       <p class="muted" v-if="selectedMonth?.records === 0">该来源在本月没有资料覆盖。</p>
-      <p class="muted" v-else-if="selectedMonth?.records != null">本月 {{ selectedMonth.records }} 条资料，{{ selectedMonth.skipped }} 条待处理。</p>
+      <p class="muted" v-else-if="selectedMonth?.records != null">本月 {{ selectedMonth.records }} 条资料，{{ selectedMonth.skipped }} 条待处理。<template v-if="source === 'all'">展会线索 {{ selectedMonth.leads }} 条，营业报告 {{ selectedMonth.reports }} 条。</template></p>
       <p class="muted">新增按跨来源首次明确的日期计数。进展按后续记录的日期计数；按月柱形比较时，同一需求当月最多计一次。</p>
     </section>
+
+    <DemandMonthlyChart :rows="monthly" :selected="month" @select="selectMonth" />
+    <details v-if="snapshot.skippedSources?.length" class="ucip-panel source-coverage">
+      <summary>资料覆盖 · {{ snapshot.leadRows + snapshot.reportRows - snapshot.skippedSources.length }} / {{ snapshot.leadRows + snapshot.reportRows }} 条已分析，{{ snapshot.skippedSources.length }} 条待处理</summary>
+      <ul><li v-for="item in snapshot.skippedSources" :key="item.id">
+        <button class="link" type="button" @click="emit('source', item)">{{ snapshot.files.find(file => file.id === item.documentId)?.name || item.kind }} · {{ item.sheet }} 第 {{ item.row }} 行</button>
+      </li></ul>
+    </details>
 
     <div class="rankings">
       <section v-for="ranking in rankings" :key="ranking.key" class="ucip-panel panel">
@@ -133,6 +129,7 @@ watch([selection, list], () => { limit.value = 20 })
         <p v-if="!ranking.rows.length" class="muted">暂无明确数据。</p>
         <button v-for="item in ranking.rows.slice(0, 8)" :key="item.key" class="rank" type="button" :aria-pressed="selection?.dimension === ranking.key && selection.key === item.key" @click="selectRanking(ranking.key, item.key)">
           <strong>{{ item.label }}</strong><span>{{ item.customers.size }} 家 · {{ item.demands.length }} 条</span>
+          <span class="rank-track" aria-hidden="true"><i :style="{ width: `${100 * item.customers.size / Math.max(1, ranking.rows[0].customers.size)}%` }" /></span>
         </button>
       </section>
     </div>
@@ -176,23 +173,31 @@ watch([selection, list], () => { limit.value = 20 })
 
 <style scoped>
 .panel { padding: clamp(14px, 2vw, 24px); }
-.trends-cover .ucip-cover-action { margin-top: 16px; }
-.trends-cover > div:only-child { grid-column: 1 / -1; }
+.trends-cover { padding: clamp(17px, 2.5vw, 30px); }
+.trends-cover > div:only-child { display: flex; flex-wrap: wrap; align-items: center; column-gap: 18px; row-gap: 4px; grid-column: 1 / -1; }
+.trends-cover h2, .trends-cover p, .trends-cover .ucip-cover-action { margin: 0; }
+.trends-cover .ucip-cover-action { margin-inline-start: auto; }
+.source-coverage { padding: 12px 18px; color: var(--muted); font-size: 13px; }
+.source-coverage summary { cursor: pointer; }
 h2 { margin: 0 0 8px; font-size: 20px; }
 p { margin: 6px 0; }
 .muted { color: var(--td-text-color-secondary); }
-.row, .rank { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .row { flex-wrap: wrap; }
 .filters { justify-content: flex-start; }
 .filters select { margin-left: 4px; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.stats div { padding: 10px; border-radius: 9px; background: var(--ucip-paper); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 12px; }
+.stats div { padding: 12px 14px; border-top: 2px solid var(--ucip-accent); border-radius: 8px; background: var(--ucip-paper); }
 .stats dd { margin: 2px 0; color: var(--ucip-accent); font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .rankings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px; }
 .rank, .month, .list-tabs button, select { padding: 6px 9px; border: 1px solid var(--ucip-line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
 .rank, .list-tabs button { cursor: pointer; }
-.rank { width: 100%; margin-top: 6px; text-align: left; }
+.rank { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; width: 100%; margin-top: 6px; padding: 8px 10px; border-color: transparent; text-align: left; font-size: 13px; }
+.rank:hover { border-color: var(--ucip-line); }
+.rank strong { overflow-wrap: anywhere; }
 .rank span { white-space: nowrap; }
+.rank-track { display: block; grid-column: 1 / -1; height: 4px; background: var(--ucip-line); border-radius: 4px; }
+.rank-track i { display: block; height: 100%; border-radius: inherit; background: var(--ucip-accent); }
 [aria-pressed='true'] { border-color: var(--ucip-line); background: var(--ucip-tint); color: var(--ucip-accent); }
 .months { display: grid; gap: 4px; max-height: 290px; overflow: auto; }
 .month { display: grid; grid-template-columns: 5em 1fr 3ch; align-items: center; gap: 8px; }

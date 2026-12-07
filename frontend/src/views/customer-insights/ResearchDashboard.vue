@@ -34,6 +34,8 @@ const sharedTopics = computed(() => topics.value.filter(topic => topic.customers
 const specificSignals = computed(() => topics.value.filter(topic => topic.customers === 1 &&
   topic.metrics.some(metric => metric.targets?.some(target => /\d\s*(?:%|°|[μµu]m|nm|mm|℃|sccm|Pa|keV)/i.test(target.label)))).slice(0, 4))
 const primary = computed(() => sharedTopics.value[0])
+const sharedMetrics = computed(() => primary.value?.metrics.filter(metric => metric.customers > 1).slice(0, 4) ?? [])
+const topicScale = computed(() => Math.max(1, ...sharedTopics.value.map(topic => topic.customers)))
 const recommendations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.recommendations : researchVerificationPlans(sharedTopics.value))
 const collaborations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.collaborations : [])
 const section = computed(() => route.params.section)
@@ -71,9 +73,9 @@ const detailEvidence = computed(() => {
     .sort((a, b) => a.kind === 'row' && b.kind === 'row' ? b.source.date.localeCompare(a.source.date) : 0) ?? []
 })
 const statistics = computed(() => [
-  { title: '最近90天', value: 90 },
-  { title: '客户', value: snapshot.value?.counts.customers ?? '—' },
-  { title: '销售记录', value: snapshot.value?.counts.reports ?? '—' },
+  { title: '记录客户', value: snapshot.value?.counts.customers ?? '—' },
+  { title: '营业报告', value: snapshot.value?.counts.reports ?? '—' },
+  { title: '多客户主题', value: snapshot.value ? sharedTopics.value.length : '—' },
 ])
 
 const fileById = computed(() => new Map(snapshot.value?.files.map(file => [file.id, file])))
@@ -226,8 +228,9 @@ onBeforeUnmount(() => {
       <template v-if="!section">
         <section class="ucip-cover dashboard-cover" aria-labelledby="analysis-title">
           <div>
-            <h2 id="analysis-title">最近90天客户需求分析</h2>
-            <p>综合展会线索、营业报告和技术资料，识别研发需求，辅助工艺验证、Recipe 补强和跨团队协作。</p>
+            <h2 id="analysis-title">研发需求观察</h2>
+            <p v-if="snapshot">截至最近资料记录的 90 天 · {{ snapshot.period.start }} 至 {{ snapshot.period.end }}</p>
+            <p v-else>按资料最近记录日回看 90 天，汇总共性需求和验证机会。</p>
             <RouterLink v-if="briefItems.length" class="ucip-cover-action" :to="details('brief')">查看研发建议简报</RouterLink>
             <button v-else class="ucip-cover-action" type="button" :disabled="loading || starting || running" @click="start">
               生成研发建议简报
@@ -241,8 +244,9 @@ onBeforeUnmount(() => {
         <section class="ucip-panel panel analysis" aria-label="研发需求指标">
           <div class="highlights">
             <RouterLink v-if="snapshot && primary" class="feature tile" :to="details('topic', primary.id)">
+              <small>客户覆盖最多</small>
               <h3>{{ primary.label }}{{ primary.growth !== null && primary.growth > 0 ? '需求增长' : '' }}</h3>
-              <p>{{ primary.customers }} 家客户提出相关需求 · 查看客户关注点及原始记录</p>
+              <p>查看客户关注点和原始记录</p>
               <div class="feature-result">
                 <strong>{{ primary.customers }} 家</strong>
                 <span v-if="primary.growth !== null">前期 {{ primary.priorCustomers }} 家 · {{ growthLabel(primary.growth) }}</span>
@@ -253,13 +257,25 @@ onBeforeUnmount(() => {
               <p>{{ snapshot ? '所选资料窗口内未提取到可归属客户的技术需求。' : '生成分析后可查看技术热点和原始记录。' }}</p>
               <div class="feature-result"><strong>—</strong><span>90天趋势</span></div>
             </div>
-            <template v-for="metric in primary?.metrics.filter(item => item.customers > 1).slice(0, 3)" :key="metric.id">
-              <RouterLink class="metric tile" :to="details('metric', metric.id)">
-                <small>{{ primary?.label }} · 共性指标</small>
-                <strong>{{ metric.customers }} 家</strong>
-                <h3>{{ metric.label }}</h3>
-              </RouterLink>
-            </template>
+            <section v-if="sharedTopics.length" class="topic-chart" aria-labelledby="shared-topic-title">
+              <h3 id="shared-topic-title">多客户研发主题</h3>
+              <p>按公司去重，点击主题查看需求和原文。</p>
+              <div class="topic-scale" aria-hidden="true"><span>0</span><span>{{ topicScale }} 家</span></div>
+              <ul>
+                <li v-for="topic in sharedTopics.slice(0, 8)" :key="topic.id">
+                  <RouterLink class="topic-bar" :to="details('topic', topic.id)">
+                    <strong>{{ topic.label }}</strong><b>{{ topic.customers }} 家</b>
+                    <span aria-hidden="true" class="topic-track"><i :style="{ width: `${100 * topic.customers / topicScale}%` }" /></span>
+                  </RouterLink>
+                </li>
+              </ul>
+            </section>
+          </div>
+          <div v-if="sharedMetrics.length" class="common-metrics">
+            <h3>{{ primary?.label }}的共性指标</h3>
+            <ul><li v-for="metric in sharedMetrics" :key="metric.id">
+              <RouterLink class="pill" :to="details('metric', metric.id)">{{ metric.label }} <strong>{{ metric.customers }} 家</strong></RouterLink>
+            </li></ul>
           </div>
 
           <footer v-if="snapshot" class="analysis-footer">
@@ -311,10 +327,10 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
-        <section v-if="sharedTopics.length > 1" class="ucip-panel panel findings">
+        <section v-if="sharedTopics.length > 8" class="ucip-panel panel findings">
           <div class="panel-heading"><h2>更多多客户主题</h2></div>
           <ul class="topic-links">
-            <li v-for="topic in sharedTopics.slice(1)" :key="topic.id">
+            <li v-for="topic in sharedTopics.slice(8)" :key="topic.id">
               <RouterLink :to="details('topic', topic.id)" class="finding">
                 <h3>{{ topic.label }}</h3><span class="collaboration-tag">{{ topic.customers }} 家客户</span>
               </RouterLink>
@@ -428,22 +444,31 @@ button:disabled { opacity: .55; cursor: default; }
 .panel { padding: clamp(14px, 2vw, 24px); }
 .kicker, .description, .empty { color: var(--muted); }
 .description { max-width: 72ch; line-height: 1.65; }
-.metric small { color: var(--muted); font-size: 12px; font-weight: 700; }
-.highlights { display: grid; grid-template-columns: minmax(0, 1.62fr) repeat(3, minmax(0, 1fr)); gap: 13px; }
-.tile { display: flex; flex-direction: column; min-height: 220px; padding: clamp(14px, 1.6vw, 23px); border: 1px solid var(--border); border-radius: 18px; color: inherit; text-decoration: none; }
-.feature { border-color: transparent; color: #f6ffff; background: var(--ucip-cover-background); }
+.highlights { display: grid; grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.32fr); gap: 16px; }
+.tile { display: flex; flex-direction: column; min-height: 205px; padding: clamp(18px, 2.5vw, 32px); border: 1px solid var(--border); border-radius: 14px; color: inherit; text-decoration: none; }
+.feature { color: var(--ink); background: linear-gradient(145deg, var(--ucip-tint), var(--ucip-paper)); }
+.feature:only-child { grid-column: 1 / -1; }
+.feature small { margin-bottom: 14px; color: var(--teal); font-size: 12px; }
 .feature h3 { font-size: clamp(20px, 2.5vw, 29px); }
-.feature p { margin: 8px 0 18px; color: #d9e9e9; }
+.feature p { margin: 8px 0 18px; color: var(--muted); }
 .feature-result { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 6px; margin-top: auto; }
-.feature-result strong { font-size: clamp(36px, 5.2vw, 70px); line-height: 1; letter-spacing: -.055em; }
+.feature-result strong { font-size: clamp(34px, 5.2vw, 62px); line-height: 1; letter-spacing: -.045em; color: var(--teal); }
 .feature-result span, .panel-tag, .collaboration-tag { border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; }
-.feature-result span { background: #ffffff25; }
-.metric { background: var(--ucip-paper); }
-.metric strong { margin: 4px 0; font-size: clamp(32px, 4vw, 48px); line-height: 1.12; letter-spacing: -.04em; }
-.metric h3 { margin-bottom: 18px; font-size: clamp(15px, 1.45vw, 20px); }
-.track { display: block; height: 8px; margin-top: auto; overflow: hidden; border-radius: 10px; background: var(--ucip-line); }
-.track span { display: block; height: 100%; border-radius: inherit; background: var(--ucip-accent); }
-.placeholder h3 { color: var(--muted); font-weight: 650; }
+.feature-result span { background: var(--surface); }
+.topic-chart { min-width: 0; padding: 14px clamp(12px, 2vw, 22px); border: 1px solid var(--ucip-line); border-radius: 14px; }
+.topic-chart p { margin-top: 5px; color: var(--muted); font-size: 12px; }
+.topic-chart ul, .common-metrics ul { list-style: none; padding: 0; }
+.topic-scale { display: flex; justify-content: space-between; margin: 15px 0 4px; color: var(--muted); font-size: 11px; }
+.topic-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; padding: 6px 0; color: var(--ink); text-decoration: none; font-size: 13px; }
+.topic-bar:hover { color: var(--teal); }
+.topic-bar strong { overflow-wrap: anywhere; }
+.topic-bar b { color: var(--teal); font-variant-numeric: tabular-nums; }
+.topic-track { grid-column: 1 / -1; height: 7px; border-inline-start: 1px solid var(--muted); background: var(--ucip-line); }
+.topic-track i { display: block; height: 100%; background: light-dark(#20796e, #62bfb0); border-radius: 0 3px 3px 0; }
+.common-metrics { margin-top: 16px; }
+.common-metrics ul { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.common-metrics .pill { padding: 6px 10px; font-size: 13px; }
+.common-metrics strong { color: var(--teal); margin-inline-start: 4px; }
 .analysis-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
 .panel-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
@@ -480,12 +505,8 @@ button:disabled { opacity: .55; cursor: default; }
   .tile { min-height: 188px; }
 }
 @container ucip (max-width: 850px) {
-  .highlights { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .highlights { grid-template-columns: 1fr; }
   .feature { grid-column: 1 / -1; min-height: 148px; }
   .panels { grid-template-columns: 1fr; }
-}
-@container ucip (max-width: 500px) {
-  .highlights { grid-template-columns: 1fr; }
-  .metric { min-height: 130px; }
 }
 </style>
