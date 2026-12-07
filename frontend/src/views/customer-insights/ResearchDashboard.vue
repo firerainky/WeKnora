@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import CustomerInsightsHeader from './CustomerInsightsHeader.vue'
+import ResearchPlanActions from './ResearchPlanActions.vue'
 import ChatReferenceSourceView from '@/components/ChatReferenceSourceView.vue'
 import DocumentPreview from '@/components/document-preview.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -391,6 +392,8 @@ onBeforeUnmount(() => {
               <div><dt>适用范围与缺口</dt><dd>{{ selectedFinding.plan.constraint }}</dd></div>
             </dl>
             <p v-else>{{ selectedFinding.detail }}</p>
+            <ResearchPlanActions v-if="selectedFinding.plan && snapshot" :title="selectedFinding.title" :plan="selectedFinding.plan"
+              :storage-key="'research-plan:' + JSON.stringify([auth.effectiveTenantId, auth.currentUserId, snapshot.id, selectedFinding.id])" />
           </template>
           <div v-else-if="brief.length" class="brief">
             <article v-for="item in brief" :key="item.id">
