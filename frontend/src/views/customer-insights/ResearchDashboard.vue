@@ -10,7 +10,7 @@ import type { ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { SourceLocateRequest } from '@/utils/sourceLocator'
 import type { ArchiveFile } from './customerArchive'
 import {
-  researchDashboardPath, type ResearchDashboardEvidence, type ResearchDashboardState,
+  normalizeResearchMetrics, researchDashboardPath, researchMetricLabel, type ResearchDashboardEvidence, type ResearchDashboardState,
 } from './researchDashboard'
 
 const dashboardRoute = { name: 'customerResearchDashboard' }
@@ -26,7 +26,14 @@ let poll: ReturnType<typeof setTimeout> | undefined
 
 const main = ref<HTMLElement>()
 const snapshot = computed(() => state.value.snapshot)
-const primary = computed(() => snapshot.value?.topics[0])
+const topics = computed(() => {
+  const value = snapshot.value
+  return value?.topics.map(topic => ({ ...topic, metrics: normalizeResearchMetrics(topic.metrics, value.evidence) })) ?? []
+})
+const sharedTopics = computed(() => topics.value.filter(topic => topic.customers > 1))
+const specificSignals = computed(() => topics.value.filter(topic => topic.customers === 1 &&
+  topic.metrics.some(metric => metric.targets?.some(target => /\d\s*(?:%|°|[μµu]m|nm|mm|℃|sccm|Pa|keV)/i.test(target.label)))).slice(0, 4))
+const primary = computed(() => sharedTopics.value[0])
 const section = computed(() => route.params.section)
 const running = computed(() => state.value.job?.state === 'running')
 const jobStatus = computed(() => {
@@ -36,11 +43,17 @@ const jobStatus = computed(() => {
   if (job?.phase === 'synthesizing') return '正在综合证据并生成研发建议'
   return '正在读取展会线索与营业报告'
 })
-const selectedTopic = computed(() => snapshot.value?.topics.find(topic =>
+const originalMetricTopic = computed(() => section.value === 'metric' ? snapshot.value?.topics.find(topic =>
+  topic.metrics.some(metric => metric.id === route.params.id)) : undefined)
+const selectedTopic = computed(() => topics.value.find(topic =>
   section.value === 'topic' ? topic.id === route.params.id
-    : section.value === 'metric' && topic.metrics.some(metric => metric.id === route.params.id)))
-const selectedMetric = computed(() => section.value === 'metric' &&
-  selectedTopic.value?.metrics.find(metric => metric.id === route.params.id) || undefined)
+    : section.value === 'metric' && (topic.id === originalMetricTopic.value?.id || topic.metrics.some(metric => metric.id === route.params.id))))
+const selectedMetric = computed(() => {
+  if (section.value !== 'metric') return undefined
+  const original = originalMetricTopic.value?.metrics.find(metric => metric.id === route.params.id)
+  return selectedTopic.value?.metrics.find(metric => metric.id === route.params.id ||
+    (original && metric.label === researchMetricLabel(original.label)))
+})
 const selectedFinding = computed(() => {
   if (section.value === 'recommendation') return snapshot.value?.recommendations.find(item => item.id === route.params.id)
   if (section.value === 'collaboration') return snapshot.value?.collaborations.find(item => item.id === route.params.id)
@@ -76,7 +89,6 @@ const previewLocate = computed<SourceLocateRequest | undefined>(() => {
   }
 })
 
-const percent = (count: number, total: number) => Math.round(count * 100 / total)
 const growthLabel = (value: number | null) => value === null ? '—' : `${value > 0 ? '↑' : value < 0 ? '↓' : ''}${Math.abs(value)}%`
 const growthNote = computed(() => {
   if (snapshot.value?.counts.unreviewed) return '部分资料未通过引用校验，暂不计算环比。'
@@ -229,8 +241,8 @@ onBeforeUnmount(() => {
               <h3>{{ primary.label }}{{ primary.growth !== null && primary.growth > 0 ? '需求增长' : '' }}</h3>
               <p>{{ primary.customers }} 家客户提出相关需求 · 查看客户关注点及原始记录</p>
               <div class="feature-result">
-                <strong>{{ primary.growth === null ? percent(primary.customers, snapshot.counts.customers) + '%' : growthLabel(primary.growth) }}</strong>
-                <span>{{ primary.growth === null ? '当期客户占比' : '90天趋势' }}</span>
+                <strong>{{ primary.customers }} 家</strong>
+                <span v-if="primary.growth !== null">前期 {{ primary.priorCustomers }} 家 · {{ growthLabel(primary.growth) }}</span>
               </div>
             </RouterLink>
             <div v-else class="feature tile">
@@ -238,18 +250,12 @@ onBeforeUnmount(() => {
               <p>{{ snapshot ? '所选资料窗口内未提取到可归属客户的技术需求。' : '生成分析后可查看技术热点和原始记录。' }}</p>
               <div class="feature-result"><strong>—</strong><span>90天趋势</span></div>
             </div>
-            <template v-for="index in 3" :key="index">
-              <RouterLink v-if="primary?.metrics[index - 1]" class="metric tile" :to="details('metric', primary.metrics[index - 1].id)">
-                <small>其中</small>
-                <strong>{{ percent(primary.metrics[index - 1].customers, primary.customers) }}%</strong>
-                <h3>关注 {{ primary.metrics[index - 1].label }}</h3>
-                <span class="track" aria-hidden="true">
-                  <span :style="{ width: percent(primary.metrics[index - 1].customers, primary.customers) + '%' }"></span>
-                </span>
+            <template v-for="metric in primary?.metrics.filter(item => item.customers > 1).slice(0, 3)" :key="metric.id">
+              <RouterLink class="metric tile" :to="details('metric', metric.id)">
+                <small>{{ primary?.label }} · 共性指标</small>
+                <strong>{{ metric.customers }} 家</strong>
+                <h3>{{ metric.label }}</h3>
               </RouterLink>
-              <div v-else class="metric tile placeholder">
-                <small>其中</small><strong>—</strong><h3>客户关注指标</h3><span class="track"></span>
-              </div>
             </template>
           </div>
 
@@ -304,16 +310,26 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
-        <section v-if="snapshot && snapshot.topics.length > 1" class="ucip-panel panel findings">
-          <div class="panel-heading"><h2>更多研发主题</h2></div>
+        <section v-if="sharedTopics.length > 1" class="ucip-panel panel findings">
+          <div class="panel-heading"><h2>更多多客户主题</h2></div>
           <ul class="topic-links">
-            <li v-for="topic in snapshot.topics.slice(1)" :key="topic.id">
+            <li v-for="topic in sharedTopics.slice(1)" :key="topic.id">
               <RouterLink :to="details('topic', topic.id)" class="finding">
                 <h3>{{ topic.label }}</h3><span class="collaboration-tag">{{ topic.customers }} 家客户</span>
               </RouterLink>
             </li>
           </ul>
         </section>
+        <details v-if="specificSignals.length" class="ucip-panel panel findings">
+          <summary>单客户验证线索 · {{ specificSignals.length }} 项</summary>
+          <ul class="topic-links">
+            <li v-for="topic in specificSignals" :key="topic.id">
+              <RouterLink :to="details('topic', topic.id)" class="finding">
+                <div><h3>{{ topic.label }}</h3><p>{{ topic.metrics.flatMap(metric => metric.targets ?? []).find(target => /\d/.test(target.label))?.label }}</p></div>
+              </RouterLink>
+            </li>
+          </ul>
+        </details>
       </template>
 
       <template v-else-if="!loading">
@@ -326,18 +342,17 @@ onBeforeUnmount(() => {
           </p>
           <template v-if="selectedTopic">
             <template v-if="selectedMetric">
-              <p class="detail-stat">{{ percent(selectedMetric.customers, selectedTopic.customers) }}%</p>
+              <p class="detail-stat">{{ selectedMetric.customers }} 家客户</p>
               <p>在 {{ selectedTopic.customers }} 家关注「{{ selectedTopic.label }}」的客户中，{{ selectedMetric.customers }} 家提出此项指标。每家客户在该指标下计一次。</p>
-              <p v-if="snapshot?.counts.unreviewed" class="description">占比基于通过引用校验的客户需求。</p>
+              <ul v-if="selectedMetric.targets?.length" class="metric-links">
+                <li v-for="target in selectedMetric.targets" :key="target.label">{{ target.label }}</li>
+              </ul>
               <RouterLink class="inline-action" :to="details('topic', selectedTopic.id)">查看所属主题</RouterLink>
             </template>
             <template v-else>
               <p class="detail-stat">{{ selectedTopic.customers }} 家客户</p>
               <p>当期按公司名称去重。
                 {{ selectedTopic.growth === null ? growthNote : `前90天有 ${selectedTopic.priorCustomers} 家客户，环比 ${growthLabel(selectedTopic.growth)}。` }}
-              </p>
-              <p v-if="selectedTopic.growth === null && snapshot" class="description">
-                该主题涉及的客户占当期 {{ snapshot.counts.customers }} 家记录客户的 {{ percent(selectedTopic.customers, snapshot.counts.customers) }}%。
               </p>
               <ul v-if="selectedTopic.metrics.length" class="metric-links">
                 <li v-for="metric in selectedTopic.metrics" :key="metric.id">

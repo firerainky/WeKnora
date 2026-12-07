@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { analyzeResearchDashboard } from './customerResearchDashboard'
+import { normalizeResearchMetrics } from '../src/views/customer-insights/researchDashboard'
 import type { TrendRecord } from './customerTrendModel'
 
 const quote = '客户希望片内均匀性小于2%'
@@ -19,6 +20,17 @@ const records = [
 const finding = { title: '验证均匀性', summary: '安排工艺验证', detail: '核对条件后安排样片验证', evidence_ids: ['R1'] }
 const extract = (input: unknown, metric = '片内均匀性 < 2%') =>
   (input as { id: number }[]).map(({ id }) => ({ id, items: [{ material: 'InP', process: '刻蚀', metric, quote }] }))
+
+test('places different customer thresholds under the same metric without mixing measurement scopes', () => {
+  const evidence = records.slice(0, 3).map(item => ({ id: item.source.id, kind: 'row' as const, source: item.source, quote }))
+  const metrics = normalizeResearchMetrics([
+    { id: 'a', label: '片内均匀性 < 2%', customers: 1, evidenceIds: ['1', '2'] },
+    { id: 'b', label: '片内均一性 ≤ 3%', customers: 1, evidenceIds: ['3'] },
+    { id: 'c', label: '片间均匀性 ≤ 3%', customers: 1, evidenceIds: ['3'] },
+  ], evidence)
+  assert.deepEqual(metrics.map(metric => [metric.label, metric.customers]), [['片内均匀性', 2], ['片间均匀性', 1]])
+  assert.deepEqual(metrics[0].targets.map(target => target.label), ['片内均匀性 < 2%', '片内均一性 ≤ 3%'])
+})
 
 test('uses adjacent 90-day report windows and computes shares from deduplicated customer evidence', async () => {
   const phases: string[] = []

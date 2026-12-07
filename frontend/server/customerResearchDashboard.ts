@@ -1,5 +1,5 @@
-import type {
-  ResearchDashboardEvidence, ResearchDashboardFinding, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic,
+import {
+  normalizeResearchMetrics, type ResearchDashboardEvidence, type ResearchDashboardFinding, type ResearchDashboardJob, type ResearchDashboardSnapshot, type ResearchDashboardTopic,
 } from '../src/views/customer-insights/researchDashboard'
 import { normalizeCompany } from '../src/views/customer-insights/semiconLeads'
 import { digest } from './customerArchiveModel'
@@ -121,7 +121,7 @@ function aggregate(current: Observation[], prior: Observation[], comparable: boo
       evidenceIds: distinct(matches.map(item => item.evidence.id)),
     })).sort((a, b) => b.customers - a.customers || a.label.localeCompare(b.label, 'zh-CN'))
     return {
-      id, label: items[0].topic, customers, priorCustomers, metrics,
+      id, label: items[0].topic, customers, priorCustomers, metrics: normalizeResearchMetrics(metrics, items.map(item => item.evidence)),
       growth: comparable && priorCustomers ? Math.round((customers - priorCustomers) * 100 / priorCustomers) : null,
       evidenceIds: distinct(items.map(item => item.evidence.id)),
     }
