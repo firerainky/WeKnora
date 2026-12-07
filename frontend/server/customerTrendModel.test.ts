@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { analyzeTrends, extractTrendBatch, type TrendRecord } from './customerTrendModel'
+import { parseTrendOptions, readTrendOptions } from './customerTrendOptions'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
 import { demandStatus, firstTrendDate, firstTrendLabelDate, rankTrends } from '../src/views/customer-insights/demandTrends'
 
@@ -11,7 +12,7 @@ const record = (id: string, kind: 'lead' | 'report', date: string, notes: string
 
 function item(quote: string, owner = true) {
   return {
-    title: 'A 线种子层需求', quote, stage: 'confirmed', products: ['薄膜沉积设备'], applications: ['先进封装'],
+    title: 'A 线种子层需求', quote, stage: 'confirmed', products: ['电子设备 · Packaging（封装）'], applications: [],
     owner: owner ? { name: '终端厂 A', aliases: ['A Corp'], quote: '终端厂 A' } : null,
     materials: [{ name: 'TiN', role: '膜层', status: 'required' }],
     processes: [{ name: '磁控溅射', role: '沉积', status: 'required' }, { name: 'ALD', role: '沉积', status: 'option' }],
@@ -25,8 +26,11 @@ test('uses cross-batch report evidence to resolve an earlier intermediary lead a
   const report = record('report', 'report', '2026-05-01', '终端厂 A 确认 A 线种子层使用磁控溅射沉积 TiN，ALD 备选')
   const followUp = record('followup', 'report', '2026-06-01', '终端厂 A 的 A 线种子层已打样')
   let passes = 0
+  const options = readTrendOptions()
   const demands = await analyzeTrends([lead, ...blank, report, followUp], async (prompt, input, validate) => {
     if (Array.isArray(input)) {
+      assert.ok(prompt.includes(JSON.stringify(options.productCategories)))
+      assert.ok(prompt.includes(JSON.stringify(options.applicationCategories)))
       return validate(input.map(row => ({ id: row.id, items: row.fields.notes === '展台介绍' ? [] : [
         row.kind === 'lead' ? { ...item(row.fields.notes, false), materials: [], processes: [], pairs: [] } : item(row.fields.notes),
       ] })))
@@ -53,6 +57,18 @@ test('rejects fabricated evidence, unsupported categories and omitted source row
   assert.throws(() => extractTrendBatch([{ id: 'S1', items: [item('不存在的证据')] }], [report]), /无效字段/)
   assert.throws(() => extractTrendBatch([{ id: 'S1', items: [{ ...item(report.fields.notes as string), products: ['随意新类'] }] }], [report]), /无效字段/)
   assert.throws(() => extractTrendBatch([], [report]), /无效字段/)
+})
+
+test('accepts edited categories and rejects duplicate or reserved configuration labels', () => {
+  const options = parseTrendOptions('{"productCategories":["新设备类"],"applicationCategories":["新应用类"]}')
+  const report = record('report', 'report', '2026-05-01', '终端厂 A 需要种子层')
+  const demand = item(report.fields.notes as string)
+  const [row] = extractTrendBatch([{ id: 'S1', items: [{ ...demand, products: ['新设备类'], applications: ['新应用类'] }] }], [report], options)
+  assert.deepEqual(row.observation.products, ['新设备类'])
+  assert.deepEqual(row.observation.applications, ['新应用类'])
+  assert.throws(() => extractTrendBatch([{ id: 'S1', items: [demand] }], [report], options), /无效字段/)
+  assert.throws(() => parseTrendOptions('{"productCategories":["ICP","ＩＣＰ"],"applicationCategories":["新应用类"]}'), /重复/)
+  assert.throws(() => parseTrendOptions('{"productCategories":["未分类"],"applicationCategories":["新应用类"]}'), /保留名称/)
 })
 
 test('keeps unresolved attribution separate from confirmed demand', async () => {
@@ -113,4 +129,13 @@ test('records unrecoverable source rows and keeps independently validated rows',
   }, async () => {}, async () => {}, source => skipped.push(source.id))
   assert.deepEqual(skipped, ['second'])
   assert.deepEqual(demands.flatMap(demand => demand.observations.map(item => item.source.id)), ['first'])
+})
+
+test('loads hierarchical product options and keeps same-named children in their own lines', () => {
+  const options = readTrendOptions()
+  assert.ok(options.productCategories.includes('半导体设备 · 其他'))
+  assert.ok(options.productCategories.includes('FPD（VMS） · 其他'))
+  assert.ok(options.productCategories.includes('LiB'))
+  assert.ok(!options.productCategories.includes('其他'))
+  assert.deepEqual(options.applicationCategories, [])
 })

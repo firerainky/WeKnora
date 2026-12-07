@@ -1,15 +1,19 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { archivePath, sourceNames, workbookName, type ArchiveFile, type ArchiveJob, type ArchiveSnapshot, type SavedCustomerBrief } from '../src/views/customer-insights/customerArchive'
+import { archivePath, sourceNames, workbookName, type ArchiveFile, type ArchiveJob, type ArchiveSnapshot, type ArchivedCompany, type CustomerOverview, type SavedCustomerBrief } from '../src/views/customer-insights/customerArchive'
 import { normalizeCompany, readSemiconLeads } from '../src/views/customer-insights/semiconLeads'
-import { buildInsightCompanies, readSalesReports } from '../src/views/customer-insights/salesReports'
+import { buildInsightCompanies, readSalesReports, type InsightCompany } from '../src/views/customer-insights/salesReports'
 import { digest, prepareCompany, publishCompany, validateProfile } from './customerArchiveModel'
 import { analyzeResearch } from './customerResearchModel'
 import type { ResearchReviewSource, ResearchSnapshot } from '../src/views/customer-insights/researchIssues'
 import { analyzeTrends, type TrendRecord } from './customerTrendModel'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
 import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/demandTrends'
+import { analyzeResearchDashboard } from './customerResearchDashboard'
+import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
+import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
+import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
 const { Pool } = pg
 if (!process.env.CUSTOMER_ARCHIVE_DATABASE_URL) throw new Error('CUSTOMER_ARCHIVE_DATABASE_URL is required')
@@ -24,8 +28,14 @@ type Headers = Record<string, string>
 type Library = { id: string; name: string }
 type KnowledgeFile = { id: string; file_name: string; parse_status: string; enable_status: string; file_hash?: string; updated_at?: string }
 type Principal = { scope: string; headers: Headers; libraries: Library[] }
-type JobKind = 'archive' | 'trends' | 'research'
+type JobKind = 'archive' | 'trends' | 'research' | 'research-v2'
 const publicationKey = (scope: string, kind: JobKind) => kind === 'archive' ? scope : digest(`${kind}:${scope}`)
+const researchV2Scope = (principal: Principal) => digest(JSON.stringify([principal.scope,
+  ...principal.libraries.filter(library => Object.values(sourceNames).some(name => library.name === name))
+    .map(library => [library.name, library.id]).sort(),
+]))
+const jobKey = (principal: Principal, kind: JobKind) =>
+  publicationKey(kind === 'research-v2' ? researchV2Scope(principal) : principal.scope, kind)
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -198,12 +208,13 @@ async function saveJob(scope: string, job: ArchiveJob) {
 const fileVersion = (items: KnowledgeFile[]) => JSON.stringify(items.map(file =>
   [file.id, file.file_name, file.file_hash || file.updated_at, file.parse_status, file.enable_status]).sort())
 
-async function publishSnapshot(key: string, snapshot: ArchiveSnapshot | TrendSnapshot | ResearchSnapshot, job: ArchiveJob) {
+async function publishSnapshot(key: string, snapshot: ArchiveSnapshot | TrendSnapshot | ResearchSnapshot | ResearchDashboardSnapshot, job: ArchiveJob) {
   await pool.query('UPDATE customer_archive_publications SET snapshot=$2, job=$3 WHERE scope=$1',
     [key, snapshot, { ...job, state: 'published' }])
 }
 
 async function refreshArchive(principal: Principal, job: ArchiveJob) {
+  const overviewOptions = await loadOverviewOptions()
   const [leadDocs, reportDocs] = await Promise.all([
     listWorkbooks(selectLibrary(principal.libraries, sourceNames.leads), principal.headers),
     listWorkbooks(selectLibrary(principal.libraries, sourceNames.reports), principal.headers),
@@ -226,6 +237,7 @@ async function refreshArchive(principal: Principal, job: ArchiveJob) {
 
   const published: ArchiveSnapshot['companies'] = []
   const failed: string[] = []
+  const askOverview = analysisModel(principal, '判断客户概览')
   let session: Awaited<ReturnType<typeof createProfileSession>> | undefined
   for (const company of companies) {
     const input = prepareCompany(company)
@@ -240,7 +252,13 @@ async function refreshArchive(principal: Principal, job: ArchiveJob) {
         'INSERT INTO customer_archive_generated_profiles VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
         [principal.scope, input.inputVersion, generated],
       )
-      published.push(publishCompany(company, input, generated))
+      const archived = publishCompany(company, input, generated)
+      try {
+        archived.directoryOverview = summarizeCustomerOverview(await analyzeCustomerOverview(principal, company, overviewOptions, askOverview))
+      } catch (error) {
+        if (!(error instanceof TrendModelResponseError)) throw error
+      }
+      published.push(archived)
       job.done++
     } catch (error) {
       if (!session || (error instanceof RequestError && (error.status === 401 || error.status === 403))) throw error
@@ -327,6 +345,40 @@ function analysisModel(principal: Principal, title: string, agent?: string) {
   }
 }
 
+const pendingOverviews = new Map<string, Promise<CustomerOverview>>()
+
+function analyzeCustomerOverview(principal: Principal, company: InsightCompany,
+  options: Awaited<ReturnType<typeof readOverviewOptions>>, ask = analysisModel(principal, '判断客户概览')) {
+  const overview = prepareCustomerOverview(company, options)
+  const key = digest(JSON.stringify([principal.scope, overview.prompt, overview.input,
+    company.leads.map(row => row.id), company.reports.map(row => row.id)]))
+  const pending = pendingOverviews.get(key)
+  if (pending) return pending
+  const request = ask(overview.prompt, overview.input, overview.validate).finally(() => pendingOverviews.delete(key))
+  pendingOverviews.set(key, request)
+  return request
+}
+
+function loadOverviewOptions() {
+  return readOverviewOptions().catch((error: Error) => {
+    throw new RequestError(503, `客户概览候选值文件无效：${error.message}`)
+  })
+}
+
+async function customerOverview(principal: Principal, customerKey: string, snapshotId: string) {
+  const { rows } = await pool.query(`SELECT company.value AS company
+    FROM customer_archive_publications AS publication, jsonb_array_elements(publication.snapshot->'companies') AS company
+    WHERE publication.scope = $1 AND publication.snapshot->>'id' = $2 AND company.value->>'key' = $3`,
+  [principal.scope, snapshotId, customerKey])
+  const company: ArchivedCompany | undefined = rows[0]?.company
+  if (!company) throw new RequestError(409, '客户档案已更新，请重新打开后再分析')
+  return analyzeCustomerOverview(principal, company, await loadOverviewOptions())
+    .catch(error => {
+      if (error instanceof TrendModelResponseError) throw new RequestError(502, error.message)
+      throw error
+    })
+}
+
 async function refreshTrends(principal: Principal, job: ArchiveJob) {
   const key = publicationKey(principal.scope, 'trends')
   const { leadDocs, reportDocs, loadLists, files, records, leadCustomers, leadRows, reportRows } = await loadAnalysisRecords(principal)
@@ -369,10 +421,67 @@ async function refreshResearch(principal: Principal, job: ArchiveJob) {
   await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, issues, skippedSources, reviewSources }, job)
 }
 
+async function researchV2References(principal: Principal, topics: ResearchDashboardTopic[]) {
+  const libraries = principal.libraries.flatMap<{ id: string; kind: 'meeting' | 'capability' }>(library => {
+    if (library.name === sourceNames.meetings) return [{ id: library.id, kind: 'meeting' }]
+    if (library.name === sourceNames.capabilities) return [{ id: library.id, kind: 'capability' }]
+    return []
+  })
+  const requests = topics.flatMap(topic => libraries.map(async library => {
+    const query = [topic.label, ...topic.metrics.slice(0, 2).map(metric => metric.label),
+      library.kind === 'meeting' ? '教授 高校 课题组 合作 研究方向' : '工艺能力 Recipe 验证条件'].join(' ')
+    const result = await upstreamJSON('/knowledge-search', principal.headers, {
+      query, knowledge_base_ids: [library.id], match_count: 2,
+    })
+    if (!Array.isArray(result.data)) throw new Error('知识检索结果格式无效')
+    return (result.data as KnowledgeReferenceLike[]).flatMap(reference => {
+      if (!reference.id || !reference.knowledge_id || reference.knowledge_base_id !== library.id ||
+        typeof reference.content !== 'string' || !reference.content.trim()) return []
+      const quote = reference.content.trim().slice(0, 1000)
+      return [{ id: digest(JSON.stringify([library.id, reference.id])), kind: library.kind,
+        reference: {
+          id: reference.id, knowledge_id: reference.knowledge_id, knowledge_base_id: library.id,
+          knowledge_title: reference.knowledge_title, knowledge_filename: reference.knowledge_filename,
+          source_chunk_id: reference.source_chunk_id, source_locators: reference.source_locators,
+          chunk_type: reference.chunk_type, content: quote,
+        }, quote }]
+    })
+  }))
+  const results = await Promise.allSettled(requests)
+  const available = results.filter(result => result.status === 'fulfilled')
+  const lookup = !available.length ? 'unavailable'
+    : available.length < requests.length || new Set(libraries.map(library => library.kind)).size < 2 ? 'partial'
+    : 'complete'
+  const evidence = [...new Map(available.flatMap(result => result.value).map(item => [item.id, item])).values()]
+  return { lookup, evidence } satisfies {
+    lookup: ResearchDashboardSnapshot['lookup']
+    evidence: Exclude<ResearchDashboardEvidence, { kind: 'row' }>[]
+  }
+}
+
+async function refreshResearchV2(principal: Principal, job: ResearchDashboardJob) {
+  const key = jobKey(principal, 'research-v2')
+  job.phase = 'loading'
+  await saveJob(key, job)
+  const { leadDocs, reportDocs, loadLists, files, records } = await loadAnalysisRecords(principal)
+  const ask = analysisModel(principal, '研发洞察2.0', '研发洞察2.0')
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date())
+  const analysis = await analyzeResearchDashboard(records, today, ask,
+    topics => researchV2References(principal, topics),
+    async work => { Object.assign(job, work); await saveJob(key, job) })
+  const [currentLead, currentReports] = await loadLists()
+  if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
+    throw new Error('分析期间源文件已更新，请重新分析')
+  }
+  await publishSnapshot(key, { ...analysis, id: job.id, publishedAt: new Date().toISOString(), files }, job)
+}
+
 const lockKey = 'hashtextextended($1, 0)'
 async function startJob(principal: Principal, kind: JobKind = 'archive') {
   const client = await pool.connect()
-  const key = publicationKey(principal.scope, kind)
+  const key = jobKey(principal, kind)
   let started = false
   let locked = false
   try {
@@ -381,7 +490,7 @@ async function startJob(principal: Principal, kind: JobKind = 'archive') {
     const job: ArchiveJob = { id: randomUUID(), state: 'running', done: 0, total: 0 }
     await saveJob(key, job)
     started = true
-    const refresh = { archive: refreshArchive, trends: refreshTrends, research: refreshResearch }[kind]
+    const refresh = { archive: refreshArchive, trends: refreshTrends, research: refreshResearch, 'research-v2': refreshResearchV2 }[kind]
     void refresh(principal, job).catch(async error => {
       await saveJob(key, {
         ...job, state: 'failed',
@@ -486,6 +595,13 @@ createServer(async (req, res) => {
       await startJob(principal)
       return json(res, 202, null)
     }
+    if (route === '/overview' && req.method === 'POST') {
+      const body = await readBody(req)
+      if (typeof body?.customer !== 'string' || typeof body?.snapshotId !== 'string' || !body.customer || !body.snapshotId) {
+        throw new RequestError(400, '缺少客户或档案版本')
+      }
+      return json(res, 200, await customerOverview(principal, body.customer, body.snapshotId))
+    }
     if (route === '/trends' && req.method === 'GET') return json(res, 200, await state(publicationKey(principal.scope, 'trends')))
     if (route === '/trends/refresh' && req.method === 'POST') {
       await startJob(principal, 'trends')
@@ -494,6 +610,11 @@ createServer(async (req, res) => {
     if (route === '/research' && req.method === 'GET') return json(res, 200, await state(publicationKey(principal.scope, 'research')))
     if (route === '/research/refresh' && req.method === 'POST') {
       await startJob(principal, 'research')
+      return json(res, 202, null)
+    }
+    if (route === '/research-v2' && req.method === 'GET') return json(res, 200, await state(jobKey(principal, 'research-v2')))
+    if (route === '/research-v2/refresh' && req.method === 'POST') {
+      await startJob(principal, 'research-v2')
       return json(res, 202, null)
     }
     if (route === '/brief') {
@@ -518,9 +639,15 @@ createServer(async (req, res) => {
       }
       if (req.method === 'POST') return json(res, 200, await saveBrief(principal.scope, key, await readBody(req)))
     }
-    const file = /^\/source\/([0-9a-f]{64})$/.exec(route)
+    const file = /^(\/research-v2)?\/source\/([0-9a-f]{64})$/.exec(route)
     if (file && req.method === 'GET') {
-      const { rows } = await pool.query('SELECT content FROM customer_archive_workbooks WHERE scope=$1 AND digest=$2', [principal.scope, file[1]])
+      if (file[1]) {
+        const { snapshot } = await state(jobKey(principal, 'research-v2'))
+        if (!(snapshot as ResearchDashboardSnapshot | null)?.files.some(item => item.digest === file[2])) {
+          return json(res, 404, '未找到当前研发分析使用的原表版本')
+        }
+      }
+      const { rows } = await pool.query('SELECT content FROM customer_archive_workbooks WHERE scope=$1 AND digest=$2', [principal.scope, file[2]])
       if (!rows.length) return json(res, 404, '未找到保存的原表版本')
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store' })
       return res.end(rows[0].content)

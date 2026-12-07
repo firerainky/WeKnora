@@ -7,6 +7,8 @@ import type { KnowledgeReferenceLike } from '@/utils/referenceSources'
 import type { SemiconLead } from './semiconLeads'
 import type { SalesReport } from './salesReports'
 import type { TrendSource } from './demandTrends'
+import { useCustomerAnalysisChat } from './customerAnalysisChat'
+import { parseReasoningOutput } from './customerBriefResponse'
 import { researchEvidence, type ResearchIssue } from './researchIssues'
 
 export type EvidenceKind = 'reports' | 'meetings' | 'capabilities'
@@ -129,7 +131,7 @@ export function parseLegacyBrief(output: string, request: BriefRequest, sectionL
 }
 
 export function useBriefGeneration() {
-  const stream = useStream()
+  const runAnalysisChat = useCustomerAnalysisChat()
 
   return async (request: BriefRequest, signal: AbortSignal, onLegacy: () => void) => {
     try {
@@ -141,45 +143,11 @@ export function useBriefGeneration() {
     signal.throwIfAborted()
     onLegacy()
     const title = request.mode === 'research' ? '研发简报' : '客户简报'
-    const session = await createSessions({ title: `${title} · ${request.subject}` })
-    signal.throwIfAborted()
-    if (!session.success || !session.data?.id) throw new Error('无法建立简报对话，请稍后重试。')
-
-    let output = ''
-    let completed = false
-    let failed = false
-    stream.onChunk(event => {
-      if (event.response_type === 'answer' && typeof event.content === 'string') {
-        output = event.data?.replace ? event.content : output + event.content
-      } else if (event.response_type === 'complete') {
-        completed = true
-      } else if (event.response_type === 'error' || event.response_type === 'stop') {
-        failed = true
-      }
-    })
-    const abort = () => stream.stopStream()
-    signal.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(abort, 65_000)
+    const output = await runAnalysisChat(`${title} · ${request.subject}`, legacyBriefPrompt, request, signal)
     try {
-      await stream.startStream({
-        session_id: session.data.id,
-        query: `${legacyBriefPrompt}\n\n${JSON.stringify(request)}`,
-        method: 'POST',
-        url: '/api/v1/knowledge-chat',
-        agent_enabled: false,
-        web_search_enabled: false,
-        disable_title: true,
-      })
-      signal.throwIfAborted()
-      if (!completed || failed || stream.error.value) throw new Error('普通问答未完成简报，请重试。')
-      try {
-        return parseLegacyBrief(output, request)
-      } catch {
-        throw new Error('模型未返回可核对的简报，请重试。')
-      }
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', abort)
+      return parseLegacyBrief(output, request)
+    } catch {
+      throw new Error('模型未返回可核对的简报，请重试。')
     }
   }
 }
@@ -226,19 +194,6 @@ function readSearchedSources(rows: unknown, libraries: TechnicalLibraries): Sear
       knowledge_title: row.knowledge_title, chunk_type: row.chunk_type, content: row.content,
     } }]
   })
-}
-
-function parseReasoningOutput(output: string) {
-  const text = output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')
-  try {
-    return JSON.parse(text)
-  } catch {
-    if (text.startsWith('{') && text.endsWith('}')) {
-      // Recover a missing outer delimiter only. Truncated text and values stay invalid.
-      try { return JSON.parse(`${text}}`) } catch { /* Report the incomplete JSON below. */ }
-    }
-    throw new Error('智能体返回的简报 JSON 不完整或格式无效，请重新生成。')
-  }
 }
 
 function resolveReasoningBrief(output: string, prepared: ReturnType<typeof prepareBrief>, retrieved: SearchedSource[]) {

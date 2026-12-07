@@ -1,4 +1,5 @@
 import { normalizeCompany, type SemiconLead } from './semiconLeads'
+import type { ArchivedCompany } from './customerArchive'
 import type { InsightCompany, SalesReport } from './salesReports'
 
 type ActivityFields = {
@@ -17,6 +18,18 @@ export type CustomerActivity = ActivityFields & (
   | { kind: 'lead'; source: SemiconLead }
   | { kind: 'report'; source: SalesReport }
 )
+
+export function latestCustomerProgress(company: ArchivedCompany) {
+  const reportDate = (report: SalesReport) => report.activityDate || report.reportDate
+  const report = company.reports.reduce<SalesReport | undefined>((latest, item) =>
+    !latest || reportDate(item) > reportDate(latest) ? item : latest, undefined)
+  const leadDate = company.leads.reduce((latest, lead) => lead.date > latest ? lead.date : latest, '')
+  if (report && reportDate(report) >= leadDate) {
+    const summary = company.activities.find(activity => activity.source_id === report.id)?.summary
+    return { date: reportDate(report), text: report.conclusion || summary || '收录营业报告' }
+  }
+  return { date: leadDate, text: company.leads.length ? '展会登记' : '' }
+}
 
 export function buildCustomerProfile(company: InsightCompany) {
   const activities: CustomerActivity[] = [

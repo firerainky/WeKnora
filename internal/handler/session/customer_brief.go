@@ -73,33 +73,12 @@ func (h *Handler) GenerateCustomerBrief(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
-
-	models, err := h.modelService.ListModels(ctx)
+	result, err := h.runCustomerAnalysis(ctx, req, customerBriefPrompt, 1800)
 	if err != nil {
-		_ = c.Error(errors.NewServiceUnavailableError("无法读取工作空间的问答模型。"))
+		_ = c.Error(err)
 		return
 	}
-	selected := types.PickUtilityModel(models)
-	if selected == nil {
-		_ = c.Error(errors.NewBadRequestError("请先为工作空间配置一个可用的问答模型。"))
-		return
-	}
-	model, err := h.modelService.GetChatModel(ctx, selected.ID)
-	if err != nil {
-		_ = c.Error(errors.NewServiceUnavailableError("工作空间的问答模型暂不可用。"))
-		return
-	}
-	input, _ := json.Marshal(req)
-	thinking := false
-	result, err := model.Chat(ctx, []chat.Message{
-		{Role: "system", Content: customerBriefPrompt},
-		{Role: "user", Content: string(input)},
-	}, &chat.ChatOptions{Temperature: 0.2, MaxTokens: 1800, Thinking: &thinking})
-	if err != nil || result == nil || result.FinishReason == "length" {
-		_ = c.Error(errors.NewServiceUnavailableError("简报生成失败，请稍后重试。"))
-		return
-	}
-	brief, err := parseCustomerBrief(result.Content, kinds)
+	brief, err := parseCustomerBrief(result, kinds)
 	if err != nil {
 		_ = c.Error(errors.NewServiceUnavailableError("模型未返回可核对的简报，请重试。"))
 		return
@@ -107,8 +86,35 @@ func (h *Handler) GenerateCustomerBrief(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": brief})
 }
 
-func parseCustomerBrief(output string, kinds map[int]string) (customerBrief, error) {
-	var brief customerBrief
+func (h *Handler) runCustomerAnalysis(ctx context.Context, request any, prompt string, maxTokens int) (string, error) {
+	models, err := h.modelService.ListModels(ctx)
+	if err != nil {
+		return "", errors.NewServiceUnavailableError("无法读取工作空间的问答模型。")
+	}
+	selected := types.PickUtilityModel(models)
+	if selected == nil {
+		return "", errors.NewBadRequestError("请先为工作空间配置一个可用的问答模型。")
+	}
+	model, err := h.modelService.GetChatModel(ctx, selected.ID)
+	if err != nil {
+		return "", errors.NewServiceUnavailableError("工作空间的问答模型暂不可用。")
+	}
+	input, err := json.Marshal(request)
+	if err != nil {
+		return "", err
+	}
+	thinking := false
+	result, err := model.Chat(ctx, []chat.Message{
+		{Role: "system", Content: prompt},
+		{Role: "user", Content: string(input)},
+	}, &chat.ChatOptions{Temperature: 0.2, MaxTokens: maxTokens, Thinking: &thinking})
+	if err != nil || result == nil || result.FinishReason == "length" {
+		return "", errors.NewServiceUnavailableError("生成失败，请稍后重试。")
+	}
+	return result.Content, nil
+}
+
+func customerAnalysisJSON(output string) []byte {
 	raw := strings.TrimSpace(output)
 	if strings.HasPrefix(raw, "```") && strings.HasSuffix(raw, "```") {
 		_, body, ok := strings.Cut(raw, "\n")
@@ -116,7 +122,12 @@ func parseCustomerBrief(output string, kinds map[int]string) (customerBrief, err
 			raw = strings.TrimSpace(strings.TrimSuffix(body, "```"))
 		}
 	}
-	if err := json.Unmarshal([]byte(raw), &brief); err != nil {
+	return []byte(raw)
+}
+
+func parseCustomerBrief(output string, kinds map[int]string) (customerBrief, error) {
+	var brief customerBrief
+	if err := json.Unmarshal(customerAnalysisJSON(output), &brief); err != nil {
 		return brief, err
 	}
 	rules := []struct {

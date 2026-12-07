@@ -29,10 +29,13 @@ function openSource(id: string) {
 </script>
 
 <template>
-  <div class="demand-header"><h2>客户需求</h2></div>
+  <div class="demand-header"><h2>客户需求</h2><span v-if="demands.length">{{ rows.length }} 项</span></div>
     <p v-if="!demands.length">本次资料中未找到可独立推进的需求。</p>
     <template v-else>
-      <input v-model="filter" type="search" aria-label="筛选需求" placeholder="搜索需求、条件或待确认事项" />
+      <label class="demand-search">
+        <t-icon name="search" aria-hidden="true" />
+        <input v-model="filter" type="search" aria-label="筛选需求" placeholder="搜索需求、条件或待确认事项" />
+      </label>
       <ul v-if="rows.length" class="demand-list">
         <li v-for="(demand, index) in rows" :key="JSON.stringify([index, demand.title, demand.source_ids])" class="demand-entry">
           <div class="demand-entry-heading">
@@ -65,22 +68,27 @@ function openSource(id: string) {
 </template>
 
 <style scoped>
-.demand-header { display: flex; align-items: start; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-h2 { margin: 0; }
+.demand-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 9px; }
+.demand-header h2 { margin: 0; font-size: 22px; }
+.demand-header > span { padding: 3px 9px; border-radius: 999px; background: var(--ucip-tint); color: var(--ucip-accent); font-size: 12px; font-weight: 650; }
 p { margin: 8px 0; color: var(--muted); }
-input { margin: 8px 0 12px; width: min(100%, 320px); padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.demand-search { display: flex; align-items: center; gap: 8px; margin: 10px 0 14px; padding: 6px 9px; border: 1px solid var(--ucip-line); border-radius: 8px; background: var(--ucip-paper); color: var(--muted); }
+.demand-search:focus-within { outline: 2px solid var(--ucip-accent); }
+input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; }
 .demand-list { list-style: none; margin: 0; padding: 0; }
-.demand-entry { border-top: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; }
-.demand-entry-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 14px; flex-wrap: wrap; }
-.demand-entry h3 { margin: 0; font-size: 15px; }
+.demand-entry { border-top: 1px solid var(--ucip-line); padding: 14px 0; overflow-wrap: anywhere; }
+.demand-entry:last-child { padding-bottom: 0; }
+.demand-entry-heading { display: grid; gap: 6px; }
+.demand-entry h3 { margin: 0; font-size: 16px; }
 .demand-sources { display: flex; flex-wrap: wrap; gap: 3px 10px; }
-.demand-sources button { padding: 0; background: none; border: 0; color: var(--teal); text-align: left; cursor: pointer; }
+.demand-sources button { padding: 3px 7px; border: 0; border-radius: 5px; background: var(--ucip-tint); color: var(--ucip-accent); text-align: left; font: inherit; font-size: 12px; cursor: pointer; }
+.demand-sources button:hover:not(:disabled) { text-decoration: underline; }
 .demand-sources button:disabled { opacity: .5; cursor: default; }
-.demand-facts { display: grid; gap: 4px; margin: 5px 0 0; }
+.demand-facts { display: grid; gap: 5px; margin: 9px 0 0; line-height: 1.55; }
 .demand-facts div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 6px; }
 .demand-facts dt, .demand-question { color: var(--muted); }
 .demand-facts dd { margin: 0; }
-.demand-question { margin-top: 5px; }
+.demand-question { margin-top: 7px; }
 .demand-question summary { width: fit-content; cursor: pointer; }
 .demand-question p { margin: 4px 0 0; }
 </style>

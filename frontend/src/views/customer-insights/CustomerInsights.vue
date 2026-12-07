@@ -9,24 +9,22 @@ import { get, getDown, post } from '@/utils/request'
 import type { KnowledgeReferenceLike, ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { SourceLocateRequest } from '@/utils/sourceLocator'
 import CustomerBrief from './CustomerBrief.vue'
+import CustomerInsightsHeader from './CustomerInsightsHeader.vue'
+import CustomerOverviewFields from './CustomerOverviewFields.vue'
 import CustomerDemandTable from './CustomerDemandTable.vue'
+import CustomerTechnicalSolution from './CustomerTechnicalSolution.vue'
 import DemandTrendsPanel from './DemandTrendsPanel.vue'
 import { prepareBrief, prepareResearchBrief, useBriefGeneration, useReasoningCustomerBrief, type Brief, type ResearchBriefReference, type Evidence, type EvidenceKind } from './customerBrief'
 import { normalizeCompany, readSemiconLeads, type SemiconLead } from './semiconLeads'
 import type { SalesReport } from './salesReports'
-import { buildCustomerProfile, type CustomerActivity } from './customerProfile'
-import { archivePath, sourceNames, workbookName, type ArchiveFile, type ArchiveState, type SavedCustomerBrief } from './customerArchive'
+import { buildCustomerProfile, latestCustomerProgress, type CustomerActivity } from './customerProfile'
+import { archivePath, sourceNames, workbookName, type ArchiveFile, type ArchiveState, type ArchivedCompany, type SavedCustomerBrief } from './customerArchive'
 import type { TrendSource, TrendState } from './demandTrends'
 import { researchQuery, researchTargetBreakdown, sharedResearchIssues, sharedResearchSignals, type ResearchIssue, type ResearchState } from './researchIssues'
 import { checkResearchCoverage, type ResearchCoverage } from './researchMetrics'
 
 const trendPath = `${archivePath}/trends`
 const researchPath = `${archivePath}/research`
-const tabs = [
-  { id: 'customers', label: '客户档案' },
-  { id: 'trends', label: '需求趋势' },
-  { id: 'research', label: '研发洞察' },
-] as const
 type SourceKind = keyof typeof sourceNames
 type SourceFile = { id: string; file_name: string; parse_status: string; enable_status: string }
 type ReportFile = { blob: Blob; name: string; type: 'xls' | 'xlsx' }
@@ -59,6 +57,7 @@ const savedBrief = ref<SavedCustomerBrief>()
 const loadingSavedBrief = ref(false)
 const previewError = ref('')
 const search = ref('')
+const followUpFilter = ref('')
 const evidence = ref<Evidence[]>([])
 const isSearching = ref(false)
 const brief = ref<Brief>()
@@ -93,12 +92,25 @@ let trendsTimer: ReturnType<typeof setTimeout> | undefined
 let trendsVersion = 0
 let briefRequest: AbortController | undefined
 
-const activeTab = computed(() => tabs.find(tab => tab.id === route.query.tab)?.id ?? 'customers')
+const isSolutionPage = computed(() => route.name === 'customerInsightSolution')
+const activeTab = computed(() => {
+  const tab = route.query.tab
+  return !isSolutionPage.value && (tab === 'trends' || tab === 'research') ? tab : 'customers'
+})
 const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
-const customerTab = computed(() => route.query.view === 'brief' ? 'brief' : 'profile')
+const customerTab = computed(() => isSolutionPage.value ? 'solution' : route.query.view === 'brief' ? 'brief' : 'profile')
 const onlyReports = computed(() => route.query.source === 'reports')
 const companies = computed(() => archive.value.snapshot?.companies ?? [])
 const reportCompanyCount = computed(() => companies.value.filter(company => company.reports.length).length)
+const reportRecordCount = computed(() => companies.value.reduce((total, company) => total + company.reports.length, 0))
+function directoryFollowUp(company: ArchivedCompany) {
+  const overview = company.directoryOverview
+  return overview?.customerIndustryType === undefined ? '待分析' : overview.followUpStatus || '待确认'
+}
+const followUpOptions = computed(() => [...new Set(companies.value.map(directoryFollowUp))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
+watch(followUpOptions, options => {
+  if (!options.includes(followUpFilter.value)) followUpFilter.value = ''
+})
 const selectedCompany = computed(() => companies.value.find(company => company.key === selectedCompanyKey.value))
 const customerProfile = computed(() => {
   const company = selectedCompany.value
@@ -113,10 +125,16 @@ const customerProfile = computed(() => {
 const filteredCompanies = computed(() => {
   const query = normalizeCompany(search.value)
   return companies.value.filter(company => (!onlyReports.value || company.reports.length) &&
+    (!followUpFilter.value || directoryFollowUp(company) === followUpFilter.value) &&
     (!query || company.key.includes(query) ||
       company.leads.some(lead => lead.products.some(product => normalizeCompany(product).includes(query))) ||
       company.reports.some(report => normalizeCompany(report.model).includes(query))))
 })
+const directoryRows = computed(() => filteredCompanies.value.map(company => ({
+  company,
+  progress: latestCustomerProgress(company),
+  followUp: directoryFollowUp(company),
+})))
 const leadCustomerCount = computed(() => workbookBlob.value && !leadLoadError.value
   ? new Set(leads.value.map(lead => normalizeCompany(lead.company))).size : null)
 const researchProduct = ref('')
@@ -156,16 +174,13 @@ const rowLocate = computed<SourceLocateRequest | undefined>(() => {
   }
 })
 
-function showTab(tab: typeof tabs[number]['id']) {
-  void router.push({ name: 'customerInsights', query: tab === 'customers' ? { source: route.query.source } : { tab } })
-}
-
-function openCompany(key: string) {
-  void router.push({ name: 'customerInsights', query: { customer: key, source: route.query.source } })
-}
-
-function showCustomerTab(view: 'profile' | 'brief') {
-  void router.replace({ name: 'customerInsights', query: { ...route.query, view: view === 'brief' ? 'brief' : undefined } })
+function showCustomerTab(view: 'profile' | 'brief' | 'solution') {
+  const query = { customer: selectedCompanyKey.value, source: route.query.source, view: view === 'brief' ? 'brief' : undefined }
+  if (view === 'solution' || isSolutionPage.value) {
+    void router.push({ name: view === 'solution' ? 'customerInsightSolution' : 'customerInsights', query })
+    return
+  }
+  void router.replace({ name: 'customerInsights', query })
 }
 
 function showReportCompanies(enabled: boolean) {
@@ -264,15 +279,6 @@ async function startArchive() {
       archiveStarting.value = false
       archiveError.value = sourceLoadMessage(error, '启动后台整理失败')
     }
-  }
-}
-
-function reloadPage() {
-  if (activeTab.value === 'customers') void readArchive()
-  else if (activeTab.value === 'trends') void readTrends()
-  else {
-    void readResearch()
-    void reload()
   }
 }
 
@@ -395,6 +401,10 @@ async function searchEvidence(kind: EvidenceKind, query: string): Promise<Eviden
 
 function retrieveTechnicalEvidence(query: string) {
   return Promise.all([searchEvidence('meetings', query), searchEvidence('capabilities', query)])
+}
+
+function searchSolutionCapabilities(query: string) {
+  return searchEvidence('capabilities', query)
 }
 
 function resetAnalysis() {
@@ -725,21 +735,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="insights">
-    <div class="workspace">
-      <header class="heading">
-        <div>
-          <p class="eyebrow">UCIP · ULVAC Customer Intelligence Platform</p>
-          <h1>客户洞察</h1>
-          <p>SEMICON 展会线索与 UCH 营业报告</p>
-        </div>
-        <t-button variant="outline" :loading="activeTab === 'research' ? researchLoading : activeTab === 'trends' ? trendsLoading : archiveLoading" :disabled="activeTab === 'research' ? researchStarting : activeTab === 'trends' && trendsStarting"  @click="reloadPage">刷新页面数据</t-button>
-      </header>
-
-      <nav class="tabs" aria-label="客户洞察页面">
-        <button v-for="tab in tabs" :key="tab.id" type="button" :aria-current="activeTab === tab.id ? 'page' : undefined"
-          @click="showTab(tab.id)">{{ tab.label }}</button>
-      </nav>
+  <main class="ucip-page">
+    <div class="ucip-workspace">
+      <CustomerInsightsHeader :active="activeTab" :title="isSolutionPage ? '客户技术方案' : undefined" />
 
       <template v-if="activeTab === 'trends'">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
@@ -753,58 +751,47 @@ onBeforeUnmount(() => {
         <p v-if="research.snapshot && research.job?.state === 'running'" class="muted" role="status">
           正在更新研发分析 · {{ research.job.done }} / {{ research.job.total }}
         </p>
-        <details v-for="group in researchReviewGroups" :key="group.label" class="card">
-          <summary>{{ group.rows.length }} 条{{ group.label }}</summary>
-          <ul>
-            <li v-for="row in group.rows" :key="row.id" class="research-observation">
-              <button class="link" type="button" @click="openResearchRow(row)">
-                {{ row.kind === 'lead' ? '展会线索' : '营业报告' }} · {{ row.sheet }} 第 {{ row.row }} 行
-              </button>
-              <ul v-if="row.reasons?.length">
-                <li v-for="reason in row.reasons" :key="reason">{{ reason }}</li>
-              </ul>
-              <span v-else class="muted"> · 此批次未保存具体原因。</span>
-            </li>
-          </ul>
-        </details>
-        <section v-if="!research.snapshot" class="card">
-          <h2>多客户共性发现</h2>
-          <p v-if="researchLoading" class="muted" role="status">正在读取研发分析…</p>
-          <p v-else-if="research.job?.state === 'running'" class="muted" role="status">
-            {{ research.job.total ? `智能体已分析记录 · ${research.job.done} / ${research.job.total}` : '正在读取源资料…' }}
-          </p>
-          <template v-else>
-            <p class="muted">智能体将分析展会线索和营业报告，找出多家客户重复提出的技术要求。</p>
-            <t-button theme="primary" :loading="researchStarting" @click="startResearch">启动研发分析</t-button>
-          </template>
+        <section v-if="!research.snapshot" class="ucip-cover research-cover">
+          <div>
+            <h2>多客户共性发现</h2>
+            <p v-if="researchLoading" role="status">正在读取研发分析…</p>
+            <p v-else-if="research.job?.state === 'running'" role="status">
+              {{ research.job.total ? `智能体已分析记录 · ${research.job.done} / ${research.job.total}` : '正在读取源资料…' }}
+            </p>
+            <template v-else>
+              <p>智能体将分析展会线索和营业报告，找出多家客户重复提出的技术要求。</p>
+              <t-button class="ucip-cover-action" :loading="researchStarting" @click="startResearch">启动研发分析</t-button>
+            </template>
+          </div>
         </section>
         <div v-else-if="!researchTopic" class="research-page">
-          <section class="card research-intro">
-            <div class="research-heading">
-              <div>
-                <h2>多客户共性发现</h2>
-                <p v-if="filteredIssues.length || sharedSignals.length">
-                  <strong v-if="sharedSignals.length">{{ sharedSignals.length }} 项跨场景关注点</strong>
-                  <span v-if="filteredIssues.length">{{ sharedSignals.length ? ' · ' : '' }}{{ filteredIssues.length }} 个同场景主题，涉及 {{ sharedCustomers }} 家不同客户</span>
-                </p>
-                <p class="muted">分析发布于 {{ new Date(research.snapshot.publishedAt).toLocaleString('zh-CN') }}</p>
-              </div>
-              <div class="research-controls">
-                <t-button variant="outline" :disabled="research.job?.state === 'running'" :loading="researchStarting" @click="startResearch">重新分析原表</t-button>
-                <label v-if="researchProducts.length">产品
-                  <select v-model="researchProduct">
-                    <option value="">全部产品</option>
-                    <option v-for="product in researchProducts" :key="product" :value="product">{{ product }}</option>
-                  </select>
-                </label>
-                <t-button v-if="checkableIssues.length" variant="outline" :disabled="isLoading" :loading="!!coverageProgress"
-                  @click="checkCoverage(checkableIssues)">检查当前列表的实测</t-button>
-              </div>
+          <section class="ucip-cover research-cover" aria-labelledby="research-title">
+            <div>
+              <h2 id="research-title">多客户共性发现</h2>
+              <p>分析发布于 {{ new Date(research.snapshot.publishedAt).toLocaleString('zh-CN') }}</p>
+              <t-button class="ucip-cover-action" :disabled="research.job?.state === 'running'" :loading="researchStarting" @click="startResearch">重新分析原表</t-button>
+            </div>
+            <dl class="ucip-cover-stats">
+              <div><dt>跨场景关注点</dt><dd>{{ sharedSignals.length }}</dd></div>
+              <div><dt>同场景主题</dt><dd>{{ filteredIssues.length }}</dd></div>
+              <div><dt>涉及客户</dt><dd>{{ sharedCustomers }}</dd></div>
+            </dl>
+          </section>
+          <section v-if="researchProducts.length || checkableIssues.length || coverageProgress" class="ucip-panel card research-filter">
+            <div class="research-controls">
+              <label v-if="researchProducts.length">产品
+                <select v-model="researchProduct">
+                  <option value="">全部产品</option>
+                  <option v-for="product in researchProducts" :key="product" :value="product">{{ product }}</option>
+                </select>
+              </label>
+              <t-button v-if="checkableIssues.length" variant="outline" :disabled="isLoading" :loading="!!coverageProgress"
+                @click="checkCoverage(checkableIssues)">检查当前列表的实测</t-button>
             </div>
             <p v-if="coverageProgress" role="status">正在检索能力库 · {{ coverageProgress.done }} / {{ coverageProgress.total }}</p>
           </section>
-          <p v-if="!filteredIssues.length && !sharedSignals.length" class="card muted">当前范围内，尚未发现两家及以上客户共同提出的技术主题。</p>
-          <section v-if="sharedSignals.length" class="card">
+          <p v-if="!filteredIssues.length && !sharedSignals.length" class="ucip-panel card muted">当前范围内，尚未发现两家及以上客户共同提出的技术主题。</p>
+          <section v-if="sharedSignals.length" class="ucip-panel card">
             <h2>跨场景反复出现的指标</h2>
             <p class="muted">这些指标出现在不同材料和工艺场景，各场景的数值与测试条件可展开查看。</p>
             <details v-for="signal in sharedSignals.slice(0, sharedSignalLimit)" :key="signal.metric" class="record research-demand">
@@ -836,7 +823,7 @@ onBeforeUnmount(() => {
           <section v-if="filteredIssues.length" class="research-group">
             <h2>同一场景的共同要求</h2>
             <div class="research-grid">
-              <article v-for="issue in visibleIssues" :key="issue.id" class="card research-card">
+              <article v-for="issue in visibleIssues" :key="issue.id" class="ucip-panel card research-card">
                 <div>
                   <p v-if="researchScope(issue)" class="research-scope">{{ researchScope(issue) }}</p>
                   <h3><button class="theme-link" type="button" @click="openTopic(issue.id)">{{ researchTitle(issue) }} <span aria-hidden="true">→</span></button></h3>
@@ -864,7 +851,7 @@ onBeforeUnmount(() => {
           </t-button>
         </div>
         <div v-else class="research-page">
-          <section class="card research-intro">
+          <section class="ucip-panel card research-intro">
             <button class="link research-back" type="button" @click="openTopic()">← 返回共性发现</button>
             <div class="research-heading">
               <div>
@@ -894,7 +881,7 @@ onBeforeUnmount(() => {
             <p class="theme-action"><strong>下一步</strong> {{ validationAction(researchTopic) }}</p>
           </section>
           <div class="detail">
-            <section class="card">
+            <section class="ucip-panel card">
               <h2>客户要求与原文</h2>
               <details v-for="demand in researchTopic.demands" :key="demand.id" class="record research-demand">
                 <summary>
@@ -921,7 +908,7 @@ onBeforeUnmount(() => {
                 </div>
               </details>
             </section>
-            <section class="card">
+            <section class="ucip-panel card">
               <h2>技术依据与研发简报</h2>
               <p v-if="loadError" role="alert">{{ loadError }}</p>
               <p v-else-if="!brief && !isSearching && !isGenerating" class="muted">结合客户原文、专家会议和工艺能力资料，整理技术依据与验证建议。</p>
@@ -946,77 +933,110 @@ onBeforeUnmount(() => {
             </section>
           </div>
         </div>
+        <details v-for="group in researchReviewGroups" :key="group.label" class="ucip-panel card">
+          <summary>{{ group.rows.length }} 条{{ group.label }}</summary>
+          <ul>
+            <li v-for="row in group.rows" :key="row.id" class="research-observation">
+              <button class="link" type="button" @click="openResearchRow(row)">
+                {{ row.kind === 'lead' ? '展会线索' : '营业报告' }} · {{ row.sheet }} 第 {{ row.row }} 行
+              </button>
+              <ul v-if="row.reasons?.length">
+                <li v-for="reason in row.reasons" :key="reason">{{ reason }}</li>
+              </ul>
+              <span v-else class="muted"> · 此批次未保存具体原因。</span>
+            </li>
+          </ul>
+        </details>
       </template>
       <template v-else>
-        <p v-if="archiveError" role="alert">{{ archiveError }}</p>
-        <p v-if="previewError" role="alert">{{ previewError }}</p>
+        <p v-if="archiveError" class="archive-alert" role="alert">{{ archiveError }}</p>
+        <p v-if="previewError" class="archive-alert" role="alert">{{ previewError }}</p>
         <div v-if="selectedCompany && customerProfile" class="customer-profile">
-          <section class="card">
-            <t-button variant="text" @click="showTab('customers')">← 返回客户列表</t-button>
-            <h2>{{ customerProfile.name }}</h2>
+          <RouterLink class="archive-back" :to="{ name: 'customerInsights', query: { source: route.query.source } }">
+            <t-icon name="arrow-left" aria-hidden="true" /> 返回客户列表
+          </RouterLink>
+          <section class="ucip-panel profile-overview" aria-labelledby="profile-name">
+            <header class="ucip-cover profile-cover">
+              <div class="profile-identity">
+                <span class="company-mark" aria-hidden="true">{{ customerProfile.name.slice(0, 1).toUpperCase() }}</span>
+                <div>
+                  <h2 id="profile-name">{{ customerProfile.name }}</h2>
+                  <p v-if="customerProfile.latestDatedActivity">
+                    <t-icon name="time" aria-hidden="true" /> 最近{{ customerProfile.latestDatedActivity.dateLabel }} ·
+                    {{ customerProfile.latestDatedActivity.date }}
+                  </p>
+                </div>
+              </div>
+              <dl class="ucip-cover-stats">
+                <div><dt>独立需求</dt><dd>{{ selectedCompany.demands.length }}</dd></div>
+                <div><dt>展会线索</dt><dd>{{ selectedCompany.leads.length }}</dd></div>
+                <div><dt>营业报告</dt><dd>{{ selectedCompany.reports.length }}</dd></div>
+              </dl>
+            </header>
+            <CustomerOverviewFields v-if="archive.snapshot" :customer-key="selectedCompany.key"
+              :snapshot-id="archive.snapshot.id" :activities="customerProfile.activities" :raw-products="customerProfile.products" @source="openActivity" />
             <dl class="profile-fields">
-              <div>
-                <dt>涉及产品或机型</dt>
-                <dd>{{ customerProfile.products.join('、') || '暂无记录' }}</dd>
-              </div>
-              <div>
-                <dt>最近有日期的记录</dt>
-                <dd v-if="customerProfile.latestDatedActivity">{{ customerProfile.latestDatedActivity.date }}
-                  · {{ customerProfile.latestDatedActivity.dateLabel }}</dd>
-                <dd v-else>暂无日期</dd>
-              </div>
               <div>
                 <dt>关联最终客户</dt>
                 <dd>{{ customerProfile.endCustomers.join('、') || '暂无其他最终客户记录' }}</dd>
               </div>
-              <div>
-                <dt>资料覆盖</dt>
-                <dd>{{ selectedCompany.leads.length }} 条线索 · {{ selectedCompany.reports.length }} 条营业报告</dd>
-              </div>
             </dl>
           </section>
-          <nav class="tabs" aria-label="客户档案内容">
+          <nav class="tabs profile-navigation" aria-label="客户档案内容">
             <button type="button" :aria-current="customerTab === 'profile' ? 'page' : undefined" @click="showCustomerTab('profile')">需求与活动</button>
             <button type="button" :aria-current="customerTab === 'brief' ? 'page' : undefined" @click="showCustomerTab('brief')">客户简报</button>
+            <button type="button" :aria-current="customerTab === 'solution' ? 'page' : undefined" @click="showCustomerTab('solution')">技术方案</button>
           </nav>
-          <template v-if="customerTab === 'profile'">
-          <section class="card">
-            <CustomerDemandTable
-              :key="selectedCompany.key"
-              :demands="selectedCompany.demands"
-              :leads="selectedCompany.leads"
-              :reports="selectedCompany.reports"
-              @source="openArchivedRow"
-              @report="openArchivedRow"
-            />
-          </section>
-          <section class="card">
-            <h2>活动时间线</h2>
-            <article v-for="activity in customerProfile.activities" :key="activity.id" class="record">
-              <div class="record-header">
-                <div class="activity-title">
-                  <strong>{{ activity.title }}</strong>
-                  <span class="activity-origin">{{ activity.kind === 'lead' ? 'SEMICON 线索' : 'UCH 营业报告' }}</span>
-                </div>
-                <button class="link" type="button" @click="openActivity(activity)">查看原表 · 第 {{ activity.source.row }} 行</button>
-              </div>
-              <p class="muted">{{ activity.date ? `${activity.dateLabel} ${activity.date}` : '未填写日期' }}</p>
-              <p v-if="activity.summary" class="excerpt">{{ activity.summary }}</p>
-              <p v-if="activity.products.length" class="products">{{ activity.products.join('、') }}</p>
-              <p v-if="activity.kind === 'report' && activity.source.application">用途 · {{ activity.source.application }}</p>
-              <p v-if="activity.endCustomer" class="muted">最终客户 · {{ activity.endCustomer }}</p>
-              <p v-if="activity.kind === 'report' && activity.source.purpose" class="excerpt">目的与背景 · {{ activity.source.purpose }}</p>
-              <p v-if="activity.kind === 'report' && activity.source.issues" class="excerpt">报告课题 · {{ activity.source.issues }}</p>
-              <details v-if="activity.details || activity.outcome" class="report-details">
-                <summary>查看原文摘录</summary>
-                <p v-if="activity.outcome" class="excerpt">报告结论 · {{ activity.outcome }}</p>
-                <p v-if="activity.details && activity.details !== activity.outcome" class="excerpt">{{ activity.details }}</p>
-              </details>
-              <p v-if="activity.nextAction" class="excerpt">计划下一步 · {{ activity.nextAction }}</p>
-            </article>
-          </section>
-          </template>
-          <section v-else class="card">
+          <div v-if="customerTab === 'profile'" class="profile-content">
+            <section class="ucip-panel card">
+              <CustomerDemandTable
+                :key="selectedCompany.key"
+                :demands="selectedCompany.demands"
+                :leads="selectedCompany.leads"
+                :reports="selectedCompany.reports"
+                @source="openArchivedRow"
+                @report="openArchivedRow"
+              />
+            </section>
+            <section class="ucip-panel card">
+              <header class="timeline-heading">
+                <h2>活动时间线</h2>
+                <span>{{ customerProfile.activities.length }} 条记录</span>
+              </header>
+              <p v-if="!customerProfile.activities.length" class="muted">暂无活动记录。</p>
+              <ol v-else class="activity-timeline">
+                <li v-for="activity in customerProfile.activities" :key="activity.id" class="activity-entry">
+                  <div class="activity-meta">
+                    <span class="activity-origin" :class="{ 'report-origin': activity.kind === 'report' }">{{ activity.kind === 'lead' ? 'SEMICON 线索' : 'UCH 营业报告' }}</span>
+                    <span>{{ activity.date ? `${activity.dateLabel} ${activity.date}` : '未填写日期' }}</span>
+                  </div>
+                  <h3>{{ activity.title }}</h3>
+                  <p v-if="activity.summary" class="excerpt">{{ activity.summary }}</p>
+                  <ul v-if="activity.products.length" class="product-chips activity-products">
+                    <li v-for="(product, index) in activity.products" :key="index">{{ product }}</li>
+                  </ul>
+                  <p v-if="activity.kind === 'report' && activity.source.application">用途 · {{ activity.source.application }}</p>
+                  <p v-if="activity.endCustomer" class="muted">最终客户 · {{ activity.endCustomer }}</p>
+                  <p v-if="activity.kind === 'report' && activity.source.purpose" class="excerpt">目的与背景 · {{ activity.source.purpose }}</p>
+                  <p v-if="activity.kind === 'report' && activity.source.issues" class="excerpt">报告课题 · {{ activity.source.issues }}</p>
+                  <details v-if="activity.details || activity.outcome" class="report-details">
+                    <summary>查看原文摘录</summary>
+                    <p v-if="activity.outcome" class="excerpt">报告结论 · {{ activity.outcome }}</p>
+                    <p v-if="activity.details && activity.details !== activity.outcome" class="excerpt">{{ activity.details }}</p>
+                  </details>
+                  <p v-if="activity.nextAction" class="excerpt next-action"><strong>计划下一步</strong> {{ activity.nextAction }}</p>
+                  <button class="link archive-source" type="button" @click="openActivity(activity)">
+                    <t-icon name="file" aria-hidden="true" /> 查看原表 · 第 {{ activity.source.row }} 行
+                  </button>
+                </li>
+              </ol>
+            </section>
+          </div>
+          <CustomerTechnicalSolution v-else-if="customerTab === 'solution'"
+            :key="`${selectedCompany.key}:${selectedCompany.inputVersion}`"
+            :company="selectedCompany" :search-capabilities="searchSolutionCapabilities"
+            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" />
+          <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>
             <p v-if="!brief" class="muted">智能体从客户资料提炼检索词，查找会议和设备工艺证据，生成带引用的简报。</p>
             <p v-if="savedBrief" class="muted">保存于 {{ new Date(savedBrief.savedAt).toLocaleString('zh-CN') }}<span v-if="savedBrief.inputVersion !== selectedCompany.inputVersion"> · 客户资料已更新，当前显示上一版简报</span></p>
@@ -1028,36 +1048,80 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </div>
-        <section v-else class="card">
-          <div class="record-header">
-            <h2>客户列表</h2>
-            <t-button theme="primary" :loading="archiveStarting" :disabled="archive.job?.state === 'running'" @click="startArchive">整理客户档案</t-button>
-            <t-input v-model="search" class="filter" placeholder="按公司、产品或机型筛选" clearable />
-          </div>
-          <p v-if="archive.job?.state === 'running'" role="status" class="muted">
+        <div v-else class="archive-directory">
+          <section class="ucip-cover directory-cover" aria-labelledby="archive-title">
+            <div class="directory-intro">
+              <h2 id="archive-title">客户档案</h2>
+              <p v-if="archive.snapshot">最近发布于 {{ new Date(archive.snapshot.publishedAt).toLocaleString('zh-CN') }}</p>
+              <p v-else>汇总客户需求、营业报告与跟进记录。</p>
+              <t-button class="ucip-cover-action" :loading="archiveStarting" :disabled="archive.job?.state === 'running'"
+                @click="startArchive">整理客户档案</t-button>
+            </div>
+            <dl class="ucip-cover-stats">
+              <div><dt>全部客户</dt><dd>{{ archive.snapshot ? companies.length : '—' }}</dd></div>
+              <div><dt>有报告的客户</dt><dd>{{ archive.snapshot ? reportCompanyCount : '—' }}</dd></div>
+              <div><dt>营业报告</dt><dd>{{ archive.snapshot ? reportRecordCount : '—' }}</dd></div>
+            </dl>
+          </section>
+          <p v-if="archive.job?.state === 'running'" role="status" class="archive-status">
             {{ archive.job.total ? `正在后台整理 · 已完成 ${archive.job.done} / ${archive.job.total} 家` : '正在后台读取源资料…' }}
           </p>
-          <p v-else-if="archive.job?.state === 'failed'" role="alert">{{ archive.job.error }}</p>
-          <p v-if="archive.snapshot" class="muted">最近发布于 {{ new Date(archive.snapshot.publishedAt).toLocaleString('zh-CN') }}</p>
-          <p v-else-if="archiveLoading" role="status">正在读取已发布档案…</p>
-          <p v-else-if="!archive.job" class="muted">点击「整理客户档案」生成首版列表、客户需求和活动时间线。</p>
-          <div class="topic-list customer-filters" aria-label="按资料来源筛选客户">
-            <button type="button" :aria-pressed="!onlyReports" @click="showReportCompanies(false)">全部客户 · {{ companies.length }}</button>
-            <button type="button" :aria-pressed="onlyReports" @click="showReportCompanies(true)">有营业报告 · {{ reportCompanyCount }}</button>
-          </div>
-          <p v-if="selectedCompanyKey && archive.snapshot" class="muted">已发布档案中未找到该客户。</p>
-          <p v-if="archive.snapshot && !filteredCompanies.length" class="muted">没有匹配的客户。</p>
-          <div class="customer-list">
-            <button v-for="company in filteredCompanies" :key="company.key" type="button" class="customer"
-              @click="openCompany(company.key)">
-              <strong>{{ company.name }}</strong>
-              <span class="customer-counts">
-                <span v-if="company.leads.length">{{ company.leads.length }} 条线索</span>
-                <span v-if="company.reports.length">{{ company.reports.length }} 条报告</span>
-              </span>
-            </button>
-          </div>
-        </section>
+          <p v-else-if="archive.job?.state === 'failed'" class="archive-alert" role="alert">{{ archive.job.error }}</p>
+          <section class="ucip-panel directory-panel" aria-labelledby="directory-title">
+            <header class="directory-toolbar">
+              <div class="directory-title"><h2 id="directory-title">客户列表</h2><span v-if="archive.snapshot">{{ filteredCompanies.length }} 家</span></div>
+              <label class="directory-search">
+                <t-icon name="search" aria-hidden="true" />
+                <input v-model="search" type="search" aria-label="搜索客户" placeholder="搜索公司、产品或机型" />
+              </label>
+            </header>
+            <div class="directory-filters" role="group" aria-label="筛选客户">
+              <button type="button" :aria-pressed="!onlyReports" @click="showReportCompanies(false)">全部客户</button>
+              <button type="button" :aria-pressed="onlyReports" @click="showReportCompanies(true)">有营业报告</button>
+              <select v-if="followUpOptions.length" v-model="followUpFilter" aria-label="按跟进状态筛选">
+                <option value="">全部跟进状态</option>
+                <option v-for="status in followUpOptions" :key="status" :value="status">{{ status }}</option>
+              </select>
+            </div>
+            <p v-if="selectedCompanyKey && archive.snapshot" class="directory-notice">已发布档案中未找到该客户。</p>
+            <p v-if="!archive.snapshot" class="directory-notice" role="status">
+              {{ archiveLoading ? '正在读取已发布档案…' : '暂无已发布档案。整理完成后，客户会显示在这里。' }}
+            </p>
+            <p v-else-if="!filteredCompanies.length" class="directory-notice" role="status">没有匹配的客户。</p>
+            <template v-else>
+              <div class="directory-columns" aria-hidden="true">
+                <span>公司名称</span><span>客户行业划分</span><span>跟进状态</span><span>最近进展</span><span></span>
+              </div>
+              <ul class="customer-list">
+                <li v-for="{ company, progress, followUp } in directoryRows" :key="company.key">
+                  <RouterLink class="customer-row" :to="{ name: 'customerInsights', query: { customer: company.key, source: route.query.source } }">
+                    <span class="customer-name">
+                      <span class="company-mark" aria-hidden="true">{{ company.name.slice(0, 1).toUpperCase() }}</span>
+                      <span class="directory-identity">
+                        <strong>{{ company.name }}</strong>
+                        <span class="customer-records">线索 {{ company.leads.length }} · 报告 {{ company.reports.length }}</span>
+                      </span>
+                    </span>
+                    <span class="directory-direction">
+                      <span class="directory-cell-label">客户行业划分</span>
+                      <span>{{ company.directoryOverview?.customerIndustryType || (company.directoryOverview?.customerIndustryType === '' ? '待确认' : '待分析') }}</span>
+                    </span>
+                    <span class="directory-follow-up">
+                      <span class="directory-cell-label">跟进状态</span>
+                      <span class="directory-status-chip" :class="{ 'is-neutral': followUp === '待确认' || followUp === '待分析' }">{{ followUp }}</span>
+                    </span>
+                    <span class="directory-progress" :title="progress.text || undefined">
+                      <span class="directory-cell-label">最近进展</span>
+                      <span v-if="progress.date" class="directory-date">{{ progress.date }}</span>
+                      <span class="directory-progress-text">{{ progress.text || '暂无记录' }}</span>
+                    </span>
+                    <t-icon class="row-arrow" name="chevron-right" aria-hidden="true" />
+                  </RouterLink>
+                </li>
+              </ul>
+            </template>
+          </section>
+        </div>
       </template>
 
     </div>
@@ -1074,26 +1138,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.insights {
-  --ink: var(--td-text-color-primary);
-  --muted: var(--td-text-color-secondary);
-  --surface: var(--td-bg-color-container);
-  --border: var(--td-component-stroke);
-  --teal: var(--td-brand-color);
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: var(--td-bg-color-page);
-  color: var(--ink);
-}
-.workspace { max-width: 1480px; margin: 0 auto; padding: clamp(16px, 3vw, 42px); }
-.heading, .record-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.heading h1 { margin: 3px 0 6px; font-size: clamp(26px, 4vw, 38px); line-height: 1.2; }
-.heading p, .muted { color: var(--muted); }
-.heading p { margin: 0; }
-.heading .eyebrow { color: var(--teal); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.record-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.muted { color: var(--muted); }
 .tabs, .topic-list { display: flex; gap: 8px; flex-wrap: wrap; margin: 22px 0; }
-.tabs button, .topic-list button, .customer {
+.tabs button, .topic-list button {
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1102,21 +1150,15 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .tabs button[aria-current], .topic-list button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
-.card { min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+.card { padding: clamp(14px, 2vw, 24px); }
 .card h2 { margin: 0 0 8px; font-size: 21px; }
 .card h3 { margin: 0 0 8px; font-size: 16px; }
 .brief-actions { margin-top: 16px; }
-.customer-profile { display: grid; gap: 14px; }
-.profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 12px 20px; margin: 12px 0 0; }
-.profile-fields dt, .activity-origin { color: var(--muted); font-size: 12px; }
-.profile-fields dd { margin: 4px 0 0; overflow-wrap: anywhere; }
-.activity-title { min-width: 0; display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
 .detail { display: grid; gap: 14px; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.filter { width: min(280px, 55%); }
-.customer-filters { margin: 12px 0; }
-.customer-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
-.customer { display: flex; justify-content: space-between; align-items: center; text-align: left; gap: 8px; }
-.research-page { display: grid; gap: 22px; }
+.research-page { display: grid; gap: 16px; }
+.research-cover .ucip-cover-action { margin-top: 16px; }
+.research-cover > div:only-child { grid-column: 1 / -1; }
+.research-filter .research-controls { justify-content: flex-start; }
 .research-intro { border-top: 3px solid var(--teal); }
 .research-heading, .research-controls { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .research-heading p { margin: 4px 0 0; }
@@ -1151,16 +1193,11 @@ onBeforeUnmount(() => {
   }
   .research-card:only-child .theme-action { padding: 0 0 0 16px; border-top: 0; border-left: 1px solid var(--border); }
 }
-.customer:hover { border-color: var(--teal); }
-.customer span { color: var(--muted); white-space: nowrap; font-size: 12px; }
-.customer strong { min-width: 0; overflow-wrap: anywhere; }
-.customer-counts { display: grid; text-align: right; }
 .record { padding: 12px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .record p { margin: 6px 0 0; }
-.report-details { margin-top: 8px; }
 .record-header strong { min-width: 0; overflow-wrap: anywhere; }
 .record-header span { font-variant-numeric: tabular-nums; }
-.products, .link { color: var(--teal); }
+.link { color: var(--teal); }
 .link { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }
 .link:hover { text-decoration: underline; }
 .excerpt { white-space: pre-wrap; }
@@ -1171,3 +1208,5 @@ onBeforeUnmount(() => {
   .detail { grid-template-columns: 1fr; }
 }
 </style>
+
+<style scoped src="./customerArchiveView.css"></style>

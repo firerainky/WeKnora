@@ -1,8 +1,5 @@
 import type { ArchiveFile, ArchiveJob } from './customerArchive'
 
-export const productCategories = ['薄膜沉积设备', '刻蚀与等离子处理设备', '离子注入设备', '真空热处理设备', '真空泵及排气系统', '真空测量与检漏设备', '真空组件及配套系统'] as const
-export const applicationCategories = ['晶圆前道', '先进封装', '功率半导体', '射频与光电子', 'MEMS 与传感器', '显示与光学', '新能源', '科研与中试', '通用工业'] as const
-
 export type TrendSource = {
   id: string
   documentId: string

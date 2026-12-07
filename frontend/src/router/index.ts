@@ -115,6 +115,21 @@ const router = createRouter({
           component: () => import("../views/customer-insights/CustomerInsights.vue"),
         },
         {
+          path: "customer-insights/solution",
+          name: "customerInsightSolution",
+          component: () => import("../views/customer-insights/CustomerInsights.vue"),
+        },
+        {
+          path: "customer-insights/research-v2",
+          name: "customerResearchDashboard",
+          component: () => import("../views/customer-insights/ResearchDashboard.vue"),
+        },
+        {
+          path: "customer-insights/research-v2/:section/:id?",
+          name: "customerResearchDashboardDetail",
+          component: () => import("../views/customer-insights/ResearchDashboard.vue"),
+        },
+        {
           path: "knowledge-bases",
           name: "knowledgeBaseList",
           component: () => import("../views/knowledge/KnowledgeBaseList.vue"),

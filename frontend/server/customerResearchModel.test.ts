@@ -15,7 +15,7 @@ function answer(record: TrendRecord, value: number, upper?: number, id = 'S1') {
   return {
     id, items: [{
       customer: record.source.company, title: '氧化钛刻蚀深度', material: 'TiO₂', process: '干法刻蚀',
-      metric: '刻蚀深度', product: '刻蚀与等离子处理设备', question: '如何确认刻蚀终点？',
+      metric: '刻蚀深度', product: '半导体设备', question: '如何确认刻蚀终点？',
       quoteField: 'notes', quote: record.fields.notes,
       targets: [{ quoteField: 'detail', quote: record.fields.detail, value, upper,
         operator: upper === undefined ? '=' : 'range', unit: 'nm', method: '', conditions: '4 英寸基板' }],

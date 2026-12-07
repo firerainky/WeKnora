@@ -13,10 +13,33 @@ export const workbookName = 'SEMICON_CHINA_2026_引合案件登録表_2026040311
 
 export type ArchiveFile = { id: string; digest: string; name: string; type: 'xls' | 'xlsx' }
 export type ArchiveActivity = { source_id: string; title: string; summary: string }
+export type CustomerOverviewField = {
+  id: string
+  label: string
+  values: { value: string; category?: string; sourceId?: string; quote?: string }[]
+}
+export const customerProductRelationships = ['询问', '评估', '采购', '使用'] as const
+export type CustomerOverviewProduct = {
+  category: string
+  model: string
+  relationship: typeof customerProductRelationships[number]
+  sourceId: string
+  quote: string
+}
+export type CustomerOverview = {
+  fields: CustomerOverviewField[]
+  products: CustomerOverviewProduct[]
+}
+export type CustomerDirectoryOverview = {
+  customerIndustryType?: string
+  businessDirection?: string
+  followUpStatus: string
+}
 export type ArchivedCompany = InsightCompany & {
   inputVersion: string
   demands: Demand[]
   activities: ArchiveActivity[]
+  directoryOverview?: CustomerDirectoryOverview
 }
 export type ArchiveSnapshot = {
   id: string
