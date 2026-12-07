@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { EtchingWorkbookCase } from './etchingWorkbookReview'
 
-const props = defineProps<{ cases: EtchingWorkbookCase[]; demand: string }>()
+const props = defineProps<{ cases: EtchingWorkbookCase[]; demand: string; sourceAvailable: boolean; hypothetical: boolean }>()
 const customerProcess = computed(() => props.demand.match(/\b(?:ICP|RIE|IBE)\s*(?:[干濕湿]法)?(?:刻蚀|蚀刻|etch(?:ing)?)/i)?.[0])
 const emit = defineEmits<{ source: [record: EtchingWorkbookCase] }>()
+const expandedRows = ref(new Set<number>())
+watch(() => props.cases, () => expandedRows.value.clear())
 </script>
 
 <template>
-  <section class="etching-review" aria-label="逐项初审">
+  <section class="etching-review" aria-label="刻蚀原表核对">
     <header>
-      <h2>逐项初审</h2>
+      <h2>刻蚀原表核对</h2>
       <p class="muted">按《刻蚀数据.xlsx》核对。同一原表记录中的材料、机台和实测值成组展示。</p>
       <p v-if="customerProcess"><strong>需求工艺</strong> {{ customerProcess }}</p>
       <details>
@@ -22,9 +24,10 @@ const emit = defineEmits<{ source: [record: EtchingWorkbookCase] }>()
     <article v-for="record in cases" :key="`${record.source.knowledge_id}:${record.row}`">
       <div class="case-heading">
         <h3>{{ record.material }} · {{ record.model }}</h3>
-        <button type="button" class="source-link" @click="emit('source', record)">
+        <button v-if="sourceAvailable" type="button" class="source-link" @click="emit('source', record)">
           《刻蚀数据.xlsx》{{ record.sheet }} 第 {{ record.row }} 行
         </button>
+        <span v-else class="muted">{{ record.sheet }} 第 {{ record.row }} 行 · 原表版本未保存</span>
       </div>
       <dl class="case-conditions">
         <div v-if="record.application"><dt>应用领域</dt><dd>{{ record.application }}</dd></div>
@@ -34,9 +37,9 @@ const emit = defineEmits<{ source: [record: EtchingWorkbookCase] }>()
       </dl>
       <div class="case-table" tabindex="0" role="region" aria-label="客户要求与原表实测">
         <table>
-          <thead><tr><th scope="col">指标</th><th scope="col">本次客户要求</th><th scope="col">URCS Demo 或现地调试结果</th><th scope="col">数值核对</th></tr></thead>
+          <thead><tr><th scope="col">指标</th><th scope="col">{{ hypothetical ? '假设指标' : '本次需求' }}</th><th scope="col">历史实测</th><th scope="col">数值核对</th></tr></thead>
           <tbody>
-            <tr v-for="metric in record.metrics" :key="metric.id">
+            <tr v-for="metric in record.metrics.filter(metric => metric.customer || expandedRows.has(record.row))" :key="metric.id">
               <th scope="row">{{ metric.label }}</th>
               <td>{{ metric.customer || '—' }}</td>
               <td>
@@ -49,6 +52,11 @@ const emit = defineEmits<{ source: [record: EtchingWorkbookCase] }>()
           </tbody>
         </table>
       </div>
+      <button v-if="record.metrics.some(metric => !metric.customer)" type="button" class="source-link extra-metrics"
+        :aria-expanded="expandedRows.has(record.row)"
+        @click="expandedRows.has(record.row) ? expandedRows.delete(record.row) : expandedRows.add(record.row)">
+        {{ expandedRows.has(record.row) ? '收起其他原表指标' : '查看其他原表指标' }}
+      </button>
       <p class="muted">上表核对了原表单元格和数值。用于本次客户验收前，需确认当前样片结构、设备配置和实测口径与历史记录是否可比。</p>
       <p v-if="/Recipe|量产|mass production/i.test(demand)" class="muted">量产和 Recipe 支持需另查工艺发布或量产验证记录；此表记录调试结果。</p>
       <details v-if="record.historicalSpec">
@@ -85,4 +93,5 @@ details { margin-top: 10px; }
 summary, .source-link { color: var(--teal); cursor: pointer; }
 .source-link { border: 0; padding: 0; background: transparent; font: inherit; text-align: left; }
 .source-link:hover, .source-link:focus-visible { text-decoration: underline; }
+.extra-metrics { margin-top: 8px; }
 </style>

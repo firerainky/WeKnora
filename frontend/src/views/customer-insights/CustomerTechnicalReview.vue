@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { previewKnowledgeFile } from '@/api/knowledge-base'
+import { useAuthStore } from '@/stores/auth'
 import type { KnowledgeReferenceLike } from '@/utils/referenceSources'
 import type { ArchivedCompany } from './customerArchive'
 import type { Evidence } from './customerBrief'
@@ -13,14 +13,17 @@ import {
 } from './customerTechnicalReview'
 import { useTechnicalReview } from './customerTechnicalReviewGenerator'
 import {
-  finishTechnicalReview, listTechnicalReviews, readTechnicalReview, reviewHistoryLabels, startTechnicalReview,
-  type ReviewArchiveSource, type ReviewHistoryOutcome, type ReviewHistoryRecord, type ReviewHistorySummary,
+  captureTechnicalReviewWorkbook, finishTechnicalReview, listTechnicalReviews, readTechnicalReview, readTechnicalReviewWorkbook,
+  reviewHistoryLabels, startTechnicalReview,
+  type ReviewArchiveSource, type ReviewHistoryInput, type ReviewHistoryOutcome, type ReviewHistoryRecord, type ReviewHistorySummary,
 } from './technicalReviewHistory'
+import { listQueuedReviewOutcomes, queueReviewOutcome, removeQueuedReviewOutcome, type PendingReviewOutcome } from './technicalReviewOutbox'
 import type { SalesReport } from './salesReports'
 import type { SemiconLead } from './semiconLeads'
 
 const props = defineProps<{
   company?: ArchivedCompany
+  snapshotId?: string
   searchCapabilities: (query: string) => Promise<Evidence>
   sourcesLoading: boolean
 }>()
@@ -55,6 +58,7 @@ const blocker = computed(() => {
 })
 const ready = computed(() => !!reviewInput.value && !blocker.value && (!!props.company || !!manualText.value.trim()))
 const latest = ref<ReviewHistoryOutcome>()
+const latestId = ref('')
 const workbookBlob = ref<Blob>()
 const status = ref('')
 const error = ref('')
@@ -66,34 +70,44 @@ const detailLoading = ref(false)
 const detail = ref<ReviewHistoryRecord>()
 const detailHeading = ref<HTMLElement>()
 const previewError = ref('')
-const unsaved = ref<{ id: string; outcome: ReviewHistoryOutcome }[]>([])
+const unsaved = ref<PendingReviewOutcome[]>([])
+const outboxError = ref('')
 const saving = ref(false)
 const generateReview = useTechnicalReview()
+const auth = useAuthStore()
+const activeOwner = computed(() => JSON.stringify([auth.effectiveTenantId, auth.currentUserId]))
+const owner = activeOwner.value
 let request: AbortController | undefined
 let historyVersion = 0
 let disposed = false
 
-const shownOutcome = computed(() => detail.value ? detail.value.outcome : latest.value)
+const shownOutcome = computed(() => detail.value ? detail.value.outcome ??
+  unsaved.value.find(record => record.id === detail.value?.id)?.outcome : latest.value)
 const modelOutcome = computed(() => {
   const outcome = shownOutcome.value
-  return outcome?.status === 'completed' && 'review' in outcome ? outcome : undefined
+  return (outcome?.status === 'completed' || outcome?.status === 'partial') && outcome.review ? outcome : undefined
 })
 const result = computed(() => modelOutcome.value?.review)
-const searchNotice = computed(() => modelOutcome.value?.notice)
+const searchNotice = computed(() => {
+  const outcome = shownOutcome.value
+  return outcome?.status === 'completed' || outcome?.status === 'partial' ? outcome.notice : undefined
+})
 const references = computed<ReviewReference[]>(() => modelOutcome.value?.references ?? [])
 const workbookCases = computed(() => {
   const outcome = shownOutcome.value
-  return outcome?.status === 'completed' && 'workbook' in outcome ? outcome.workbook : []
+  return outcome?.status === 'completed' || outcome?.status === 'partial' ? outcome.workbook ?? [] : []
 })
+const workbookSourceAvailable = computed(() => detail.value ? detail.value.workbookSaved : !!latestId.value)
 const demandText = computed(() => detail.value?.demand ?? (reviewInput.value ? reviewDemandText(reviewInput.value) : ''))
 
 const manualSource = computed(() => references.value.find(reference => reference.kind === 'manual'))
 const retrievedSources = computed(() => references.value.flatMap((reference, index) =>
   reference.kind === 'capability' && reference.item.knowledge_id ? [{ id: index + 1, item: reference.item }] : [],
 ))
-const isHypothetical = computed(() => manualSource.value?.input.kind === 'hypothetical')
+const isHypothetical = computed(() => (detail.value?.kind ?? manualKind.value) === 'hypothetical' && (!!detail.value || !props.company))
 const rows = computed(() => result.value?.requirements.map(requirement =>
   ({ ...requirement, judgment: reviewJudgment(requirement), contextIssue: reviewContextIssue(requirement) })) ?? [])
+const citedRowCount = computed(() => rows.value.filter(row => row.evidence).length)
 const firstUnverifiedSource = computed(() => rows.value.find(row => row.related_source_id)?.related_source_id)
 
 function sharedContext(contexts: (NonNullable<TechnicalReview['requirements'][number]['context']> | null | undefined)[]) {
@@ -129,29 +143,33 @@ function openSource(id: number) {
 
 async function openWorkbookRecord(record: EtchingWorkbookCase) {
   const outcome = shownOutcome.value
+  const id = detail.value?.id ?? latestId.value
+  if (!id || !workbookSourceAvailable.value) return
   previewError.value = ''
   try {
-    const knowledgeId = record.source.knowledge_id
-    if (!knowledgeId) throw new Error()
-    const blob = (!detail.value && workbookBlob.value) || await previewKnowledgeFile(knowledgeId)
+    const blob = (!detail.value && workbookBlob.value) || await readTechnicalReviewWorkbook(id)
     if (disposed || outcome !== shownOutcome.value) return
     const { sheet, row, material } = record
     emit('workbookSource', { blob, sheet, row, material })
   } catch {
-    if (!disposed && outcome === shownOutcome.value) previewError.value = '打开刻蚀数据原表失败。'
+    if (!disposed && outcome === shownOutcome.value) previewError.value = '无法打开本次初审保存的刻蚀原表。'
   }
 }
 
 function clearResult() {
   request?.abort()
   latest.value = undefined
+  latestId.value = ''
   workbookBlob.value = undefined
   error.value = ''
   previewError.value = ''
 }
 
-watch([selectedTopic, manualKind, manualCompany, manualText], clearResult)
-onMounted(() => void loadHistory())
+watch([() => selectedTopic.value?.key, manualKind, manualCompany, manualText], clearResult)
+onMounted(() => {
+  void loadHistory()
+  void restorePendingOutcomes()
+})
 onBeforeUnmount(() => {
   disposed = true
   request?.abort()
@@ -166,6 +184,7 @@ async function loadHistory(more = false) {
     if (disposed || version !== historyVersion) return
     history.value = more ? [...history.value, ...page.records] : page.records
     historyMore.value = page.more
+    reconcilePendingOutcomes()
   } catch {
     if (!disposed && version === historyVersion) historyError.value = '读取初审记录失败，请重试。'
   } finally {
@@ -190,17 +209,50 @@ async function openHistory(id: string) {
   }
 }
 
-async function saveOutcome(id: string, outcome: ReviewHistoryOutcome) {
-  saving.value = true
+async function restorePendingOutcomes() {
   try {
+    const records = await listQueuedReviewOutcomes(owner)
+    if (disposed) return
+    const customerKey = props.company?.key
+    unsaved.value = [...new Map([...records.filter(record => !customerKey || record.customerKey === customerKey), ...unsaved.value]
+      .map(record => [record.id, record])).values()]
+    reconcilePendingOutcomes()
+  } catch {
+    if (!disposed) outboxError.value = '此浏览器无法读取待保存的初审结果。'
+  }
+}
+
+function reconcilePendingOutcomes() {
+  const savedIds = new Set(history.value.filter(record => record.status !== 'pending').map(record => record.id))
+  const saved = unsaved.value.filter(record => savedIds.has(record.id))
+  if (!saved.length) return
+  unsaved.value = unsaved.value.filter(record => !savedIds.has(record.id))
+  void Promise.allSettled(saved.map(removeQueuedReviewOutcome))
+}
+
+async function saveOutcome(record: PendingReviewOutcome) {
+  saving.value = true
+  const { id, outcome } = record
+  let queued = false
+  try {
+    await queueReviewOutcome(record)
+    queued = true
+  } catch {
+    // Still attempt the server write if browser storage is unavailable.
+  }
+  try {
+    if (activeOwner.value !== owner) return
     await finishTechnicalReview(id, outcome)
+    if (queued) await removeQueuedReviewOutcome(record).catch(() => {})
     if (!disposed) {
       unsaved.value = unsaved.value.filter(record => record.id !== id)
       history.value = history.value.map(row => row.id === id ? { ...row, status: outcome.status } : row)
+      if (detail.value?.id === id) await openHistory(id)
       void loadHistory()
     }
   } catch {
-    if (!disposed && !unsaved.value.some(record => record.id === id)) unsaved.value.push({ id, outcome })
+    if (!disposed && !unsaved.value.some(item => item.id === id)) unsaved.value.push(record)
+    if (!disposed && !queued) outboxError.value = '此浏览器无法保留待保存结果，请在当前页面重试。'
   } finally {
     if (!disposed) saving.value = false
   }
@@ -215,20 +267,27 @@ async function buildReview() {
   if (!ready.value || request || saving.value || detailLoading.value || props.sourcesLoading) return
   const input = reviewInput.value
   if (!input) return
+  const company = props.company
+  const snapshotId = props.snapshotId
   clearResult()
   const controller = new AbortController()
   request = controller
   status.value = '正在登记初审需求…'
   const demand = reviewDemandText(input)
-  let id: string | undefined
+  let saved: ReviewHistorySummary | undefined
   let outcome: ReviewHistoryOutcome = { status: 'interrupted' }
+  let verified: EtchingWorkbookCase[] = []
   try {
-    const saved = await startTechnicalReview('records' in input ? {
-      kind: 'archive', customerKey: props.company?.key, company: props.company?.name ?? '', title: input.title, demand,
-    } : {
-      kind: input.kind, company: input.company, title: demand.split('\n', 1)[0].trim().slice(0, 80), demand,
-    })
-    id = saved.id
+    let registration: ReviewHistoryInput
+    if ('records' in input) {
+      if (!company || !snapshotId) throw new Error('客户档案版本不可用，请刷新后再试。')
+      registration = { kind: 'archive', customerKey: company.key, company: company.name,
+        snapshotId, inputVersion: company.inputVersion, title: input.title, demand }
+    } else {
+      registration = { kind: input.kind, company: input.company, title: demand.split('\n', 1)[0].trim().slice(0, 80), demand }
+    }
+    saved = await startTechnicalReview(registration)
+    const id = saved.id
     if (!disposed) history.value = [saved, ...history.value.filter(row => row.id !== id)]
     if (controller.signal.aborted) return
     status.value = '正在检索设备工艺能力库…'
@@ -240,14 +299,10 @@ async function buildReview() {
     if (workbook?.knowledge_id && /刻蚀|蚀刻|エッチング|\betch(?:ing)?\b/i.test(demand)) {
       status.value = '正在定位《刻蚀数据.xlsx》对应的原表行…'
       try {
-        const blob = await previewKnowledgeFile(workbook.knowledge_id)
-        const verified = readEtchingWorkbookReview(await blob.arrayBuffer(), workbook, demand)
+        const blob = await captureTechnicalReviewWorkbook(id, workbook.knowledge_id, controller.signal)
+        verified = readEtchingWorkbookReview(await blob.arrayBuffer(), workbook, demand)
         if (controller.signal.aborted) return
-        if (verified.length) {
-          workbookBlob.value = blob
-          outcome = { status: 'completed', workbook: verified }
-          return
-        }
+        if (verified.length) workbookBlob.value = blob
       } catch {
         if (controller.signal.aborted) return
         notice = '暂时无法读取《刻蚀数据.xlsx》原表，以下按可用知识库片段核对。'
@@ -257,16 +312,24 @@ async function buildReview() {
     status.value = '正在核对需求和技术证据…'
     const reviewed = await generateReview(prepared.request, controller.signal)
     if (controller.signal.aborted) return
-    outcome = { status: 'completed', review: reviewed, references: prepared.references, notice }
+    outcome = { status: reviewed.partial_response ? 'partial' : 'completed', review: reviewed, references: prepared.references, notice,
+      ...(verified.length ? { workbook: verified } : {}) }
   } catch (failure) {
     if (controller.signal.aborted) return
-    error.value = reviewError(failure, id ? '技术初审生成失败，请重试。' : '未能登记初审需求，请重试。')
-    outcome = { status: 'failed', error: error.value }
+    const message = reviewError(failure, saved ? '技术初审生成失败，请重试。' : '未能登记初审需求，请重试。')
+    if (verified.length) outcome = { status: 'partial', workbook: verified, notice: `已保留刻蚀原表核对，逐项分析未完成。${message}`.slice(0, 1000) }
+    else {
+      error.value = message
+      outcome = { status: 'failed', error: message }
+    }
   } finally {
-    if (id) {
+    if (saved) {
       if (!controller.signal.aborted) status.value = '正在保存初审记录…'
-      await saveOutcome(id, outcome)
-      if (!controller.signal.aborted) latest.value = outcome
+      await saveOutcome({ id: saved.id, owner, customerKey: saved.customerKey, title: saved.title, outcome })
+      if (!controller.signal.aborted) {
+        latest.value = outcome
+        latestId.value = saved.id
+      }
     }
     request = undefined
     if (!disposed) status.value = ''
@@ -288,7 +351,7 @@ async function buildReview() {
         <p class="quote">{{ detail.demand }}</p>
       </details>
       <p v-if="detail.outcome?.status === 'failed'" class="error">{{ detail.outcome.error }}</p>
-      <p v-else-if="detail.status === 'pending'" class="muted">需求已登记，结果尚未写入。</p>
+      <p v-else-if="detail.status === 'pending'" class="muted">{{ shownOutcome ? '下方结果保存在此浏览器，等待写入历史。' : '需求已登记，结果尚未写入。' }}</p>
       <p v-else-if="detail.status === 'interrupted'" class="muted">本次初审在生成结果前中断。</p>
       <p v-else-if="!result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
     </section>
@@ -346,17 +409,18 @@ async function buildReview() {
       </form>
       <p v-if="status" class="muted" role="status">{{ status }}</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
-      <div v-for="record in unsaved" :key="record.id">
-        <p class="error" role="alert">{{ history.find(row => row.id === record.id)?.title || '初审需求' }} · 需求已登记，结果保存失败。</p>
-        <t-button variant="outline" :disabled="!!status || saving" @click="saveOutcome(record.id, record.outcome)">重试保存结果</t-button>
-      </div>
     </section>
 
+    <p v-if="outboxError" class="error" role="alert">{{ outboxError }}</p>
+    <section v-for="record in unsaved.filter(item => !detail || detail.id === item.id)" :key="record.id" class="review-card">
+      <p class="error" role="status">{{ record.title }} · 结果待保存</p>
+      <t-button variant="outline" :disabled="!!status || saving" @click="saveOutcome(record)">重试保存结果</t-button>
+    </section>
     <p v-if="previewError" class="error" role="alert">{{ previewError }}</p>
-    <EtchingWorkbookReview v-if="workbookCases.length" :cases="workbookCases" :demand="demandText" @source="openWorkbookRecord" />
-    <template v-else-if="result">
+    <p v-if="searchNotice && !result" class="review-card" role="status">{{ searchNotice }}</p>
+    <template v-if="result">
       <section class="review-card" aria-label="技术初审结果">
-        <h2>逐项初审</h2>
+        <h2>需求与证据核对</h2>
         <p v-if="manualSource" class="source-meta">
           手动输入 · {{ isHypothetical ? '设想需求（指标为假设）' : '尚未录入的真实需求' }}
           <template v-if="manualSource.input.company"> · {{ manualSource.input.company }}</template>
@@ -370,6 +434,7 @@ async function buildReview() {
         <p v-if="searchNotice" class="muted">{{ searchNotice }}</p>
         <p v-if="!rows.length" class="muted">现有输入中没有可明确提取的要求，请核对下方问题。</p>
         <template v-else>
+          <p class="muted">已提取 {{ rows.length }} 项需求，{{ citedRowCount }} 项有可核对的引文。<span v-if="workbookCases.length">刻蚀原表实测见下方。</span></p>
           <p v-if="sharedDemandContext.length" class="review-context-note">
             <strong>客户共用条件</strong> {{ sharedDemandContext.map(field => `${field.label} ${field.value}`).join(' · ') }}
           </p>
@@ -397,7 +462,7 @@ async function buildReview() {
                   <p v-if="rowContext(row.evidence.context, sharedEvidenceContext)" class="review-context-note">{{ rowContext(row.evidence.context, sharedEvidenceContext) }}</p>
                   <p class="quote">{{ row.evidence.quote }}</p>
                   <button type="button" class="source-link" @click="openSource(row.evidence.source_id)">{{ referenceName(row.evidence.source_id) }}</button>
-                  <p>{{ row.evidence.conditions }}</p>
+                  <p class="muted">模型归纳 · {{ row.evidence.conditions }}</p>
                 </td>
                 <td v-else-if="row.related_source_id" class="muted">
                   <p>已检索到参考资料，模型引文待核对。</p>
@@ -409,7 +474,7 @@ async function buildReview() {
                   {{ retrievedSources.length ? '已检索到资料，本项暂无可核对的直接证据。' : '本次检索未找到可展示的资料。' }}
                 </td>
                 <td>
-                  <strong>{{ row.judgment }}</strong>
+                  <strong>{{ row.judgment === '缺资料' ? '本次未找到直接证据' : row.judgment }}</strong>
                   <p v-if="row.contextIssue" class="muted">{{ row.contextIssue }}。</p>
                   <template v-if="row.evidence?.comparison && row.judgment !== '待验证'">
                     <p>目标 {{ row.evidence.comparison.target }}</p>
@@ -422,6 +487,14 @@ async function buildReview() {
           </div>
         </template>
       </section>
+    </template>
+    <EtchingWorkbookReview v-if="workbookCases.length" :cases="workbookCases" :demand="demandText"
+      :source-available="workbookSourceAvailable" :hypothetical="isHypothetical" @source="openWorkbookRecord" />
+    <template v-if="result">
+      <section v-if="result.questions.length" class="review-card">
+        <h2>待确认问题</h2>
+        <ul><li v-for="(question, index) in result.questions" :key="index">{{ question }}</li></ul>
+      </section>
       <section v-if="retrievedSources.length" class="review-card" aria-label="检索到的参考资料">
         <h2>检索到的参考资料</h2>
         <p class="muted">以下是知识库返回的片段，点击可核对原文。逐项判断以通过出处校验的证据为准。</p>
@@ -430,10 +503,6 @@ async function buildReview() {
           <p class="quote">{{ source.item.content }}</p>
           <button type="button" class="source-link" @click="openSource(source.id)">打开原文</button>
         </details>
-      </section>
-      <section v-if="result.questions.length" class="review-card">
-        <h2>待确认问题</h2>
-        <ul><li v-for="(question, index) in result.questions" :key="index">{{ question }}</li></ul>
       </section>
     </template>
 
@@ -453,7 +522,7 @@ async function buildReview() {
               <td>{{ record.company || '—' }}</td>
               <td>{{ reviewHistoryLabels[record.kind] }}</td>
               <td><time :datetime="record.createdAt">{{ new Date(record.createdAt).toLocaleString('zh-CN') }}</time></td>
-              <td>{{ reviewHistoryLabels[record.status] }}</td>
+              <td>{{ record.status === 'pending' && unsaved.some(item => item.id === record.id) ? '结果待保存' : reviewHistoryLabels[record.status] }}</td>
             </tr>
           </tbody>
         </table>

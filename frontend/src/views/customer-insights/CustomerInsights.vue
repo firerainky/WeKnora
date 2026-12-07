@@ -1091,8 +1091,8 @@ onBeforeUnmount(() => {
             </section>
           </div>
           <CustomerTechnicalReview v-else-if="customerTab === 'review'"
-            :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
-            :company="selectedCompany" :search-capabilities="searchReviewCapabilities"
+            :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
+            :company="selectedCompany" :snapshot-id="archive.snapshot?.id" :search-capabilities="searchReviewCapabilities"
             :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
           <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>

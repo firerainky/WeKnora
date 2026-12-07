@@ -1,37 +1,42 @@
-import { get, post } from '@/utils/request'
+import { get, getDown, post } from '@/utils/request'
 import { archivePath, type ArchiveSnapshot } from './customerArchive'
 import type { ReviewReference, ReviewRequest, TechnicalReview } from './customerTechnicalReview'
 import type { EtchingWorkbookCase } from './etchingWorkbookReview'
 
-export type ReviewHistoryInput = {
-  kind: ReviewRequest['input_kind']
-  customerKey?: string
+type ReviewSubject = {
   company: string
   title: string
   demand: string
 }
+export type ReviewHistoryInput = ReviewSubject & (
+  | { kind: 'archive'; customerKey: string; snapshotId: string; inputVersion: string }
+  | { kind: Exclude<ReviewRequest['input_kind'], 'archive'>; customerKey?: never }
+)
 export type ReviewHistoryOutcome =
-  | { status: 'completed'; review: TechnicalReview; references: ReviewReference[]; notice?: string }
-  | { status: 'completed'; workbook: EtchingWorkbookCase[] }
+  | { status: 'completed' | 'partial'; review: TechnicalReview; references: ReviewReference[]; workbook?: EtchingWorkbookCase[]; notice?: string }
+  | { status: 'completed' | 'partial'; workbook: EtchingWorkbookCase[]; review?: never; references?: never; notice?: string }
   | { status: 'failed'; error: string }
   | { status: 'interrupted' }
 
 export type ReviewArchiveSource = Pick<ArchiveSnapshot, 'files' | 'leadFileId'>
-export type ReviewHistorySummary = Omit<ReviewHistoryInput, 'demand'> & {
+export type ReviewHistorySummary = Omit<ReviewSubject, 'demand'> & {
+  kind: ReviewRequest['input_kind']
+  customerKey: string | null
   id: string
   createdAt: string
   status: 'pending' | ReviewHistoryOutcome['status']
 }
 export type ReviewHistoryRecord = ReviewHistorySummary & {
   demand: string
-  outcome?: ReviewHistoryOutcome
-  archiveSource?: ReviewArchiveSource
+  outcome: ReviewHistoryOutcome | null
+  archiveSource: ReviewArchiveSource | null
+  workbookSaved: boolean
 }
 export type ReviewHistoryPage = { records: ReviewHistorySummary[]; more: boolean }
 
 export const reviewHistoryLabels = {
   archive: '客户档案', unrecorded: '手动录入', hypothetical: '设想需求',
-  pending: '待完成', completed: '已完成', failed: '生成失败', interrupted: '已中断',
+  pending: '待完成', completed: '已完成', partial: '部分完成', failed: '生成失败', interrupted: '已中断',
 }
 
 const path = `${archivePath}/technical-reviews`
@@ -52,4 +57,12 @@ export async function finishTechnicalReview(id: string, outcome: ReviewHistoryOu
 
 export async function readTechnicalReview(id: string) {
   return (await get<{ data: ReviewHistoryRecord }>(`${path}/${id}`)).data
+}
+
+export function captureTechnicalReviewWorkbook(id: string, knowledgeId: string, signal: AbortSignal) {
+  return post<Blob>(`${path}/${id}/workbook`, { knowledgeId }, { responseType: 'blob', timeout: 75_000, signal })
+}
+
+export function readTechnicalReviewWorkbook(id: string) {
+  return getDown(`${path}/${id}/workbook`)
 }

@@ -153,7 +153,7 @@ export function readEtchingWorkbookReview(bytes: ArrayBuffer, source: KnowledgeR
       const observed = measured(metric, text(r, column))
       const amountInMicrometers = metric.id === 'rate' && /nm\/min$/i.test(observed) ? amount(observed, 'rate') : undefined
       const normalizedObserved = amountInMicrometers && amountInMicrometers.lower === amountInMicrometers.upper
-        ? `${Number(amountInMicrometers.lower.toFixed(6))} μm/min` : undefined
+        ? `${amountInMicrometers.operator}${Number(amountInMicrometers.lower.toFixed(6))} μm/min` : undefined
       return { id: metric.id, label: metric.label, customer, observed, cell: XLSX.utils.encode_cell({ r, c: column }), normalizedObserved,
         ...assessedMetric(metric.id, customer, observed) }
     })

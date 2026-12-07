@@ -14,6 +14,7 @@ import { analyzeResearchDashboard } from './customerResearchDashboard'
 import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
 import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
 import type { ReviewHistoryInput, ReviewHistoryOutcome } from '../src/views/customer-insights/technicalReviewHistory'
+import { etchingWorkbookName } from '../src/views/customer-insights/etchingWorkbookReview'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
 const { Pool } = pg
@@ -29,6 +30,7 @@ type Headers = Record<string, string>
 type Library = { id: string; name: string }
 type KnowledgeFile = { id: string; file_name: string; parse_status: string; enable_status: string; file_hash?: string; updated_at?: string }
 type Principal = { scope: string; headers: Headers; libraries: Library[] }
+type ReviewWorkbookSource = { digest: string; libraryId: string; knowledgeId: string }
 type JobKind = 'archive' | 'trends' | 'research' | 'research-v2'
 const publicationKey = (scope: string, kind: JobKind) => kind === 'archive' ? scope : digest(`${kind}:${scope}`)
 const researchV2Scope = (principal: Principal) => digest(JSON.stringify([principal.scope,
@@ -62,6 +64,10 @@ CREATE TABLE IF NOT EXISTS customer_technical_reviews (
   PRIMARY KEY (scope, id)
 );
 CREATE INDEX IF NOT EXISTS customer_technical_reviews_history ON customer_technical_reviews (scope, created_at DESC, id DESC);
+ALTER TABLE customer_technical_reviews ADD COLUMN IF NOT EXISTS workbook_source jsonb;
+CREATE TABLE IF NOT EXISTS customer_technical_review_workbooks (
+  scope text NOT NULL, digest text NOT NULL, content bytea NOT NULL, PRIMARY KEY (scope, digest)
+);
 CREATE TABLE IF NOT EXISTS customer_trend_model_results (
   scope text NOT NULL, input_version text NOT NULL, result jsonb NOT NULL, PRIMARY KEY (scope, input_version)
 );
@@ -107,9 +113,12 @@ async function authorize(req: IncomingMessage): Promise<Principal> {
   const kb = await upstreamJSON('/knowledge-bases', headers)
   if (!Array.isArray(kb.data)) throw new RequestError(502, '无法读取 WeKnora 知识库清单')
   const libraries: Library[] = kb.data
+  return { scope: digest(JSON.stringify([tenant, user])), headers, libraries }
+}
+
+function requireArchiveLibraries(libraries: Library[]) {
   selectLibrary(libraries, sourceNames.leads)
   selectLibrary(libraries, sourceNames.reports)
-  return { scope: digest(JSON.stringify([tenant, user])), headers, libraries }
 }
 
 async function listWorkbooks(id: string, headers: Headers): Promise<KnowledgeFile[]> {
@@ -592,7 +601,8 @@ const reviewSummaryColumns = `id, created_at AS "createdAt", input->>'kind' AS k
   COALESCE(outcome->>'status', 'pending') AS status`
 const reviewID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-async function createTechnicalReview(scope: string, input: ReviewHistoryInput) {
+async function createTechnicalReview(principal: Principal, input: ReviewHistoryInput) {
+  const { scope } = principal
   if (!input || !['archive', 'unrecorded', 'hypothetical'].includes(input.kind) ||
     typeof input.demand !== 'string' || !input.demand.trim() || input.demand.length > 30000 ||
     typeof input.title !== 'string' || !input.title.trim() || input.title.length > 300 ||
@@ -602,9 +612,11 @@ async function createTechnicalReview(scope: string, input: ReviewHistoryInput) {
   }
   let archiveSource
   if (input.kind === 'archive') {
+    requireArchiveLibraries(principal.libraries)
     const { rows } = await pool.query('SELECT snapshot FROM customer_archive_publications WHERE scope=$1', [scope])
     const snapshot: ArchiveSnapshot | undefined = rows[0]?.snapshot
-    if (!snapshot?.companies.some(company => company.key === input.customerKey)) {
+    const company = snapshot?.companies.find(company => company.key === input.customerKey)
+    if (!snapshot || snapshot.id !== input.snapshotId || !company || company.inputVersion !== input.inputVersion) {
       throw new RequestError(409, '客户档案已更新，请刷新后再试')
     }
     archiveSource = { files: snapshot.files, leadFileId: snapshot.leadFileId }
@@ -615,51 +627,117 @@ async function createTechnicalReview(scope: string, input: ReviewHistoryInput) {
 }
 
 function visibleReviewOutcome(outcome: ReviewHistoryOutcome | null, libraries: Library[]) {
-  if (outcome?.status !== 'completed') return outcome
+  if (outcome?.status !== 'completed' && outcome?.status !== 'partial') return outcome
   const allowed = new Set(libraries.map(library => library.id))
   const canRead = (item: KnowledgeReferenceLike) => allowed.has(item.knowledge_base_id || '')
-  if ('workbook' in outcome) return { ...outcome, workbook: outcome.workbook.filter(record => canRead(record.source)) }
+  const workbook = outcome.workbook?.filter(record => canRead(record.source))
+  if (!outcome.review) return { ...outcome, workbook }
   const references = outcome.references.map(reference =>
     reference.kind === 'capability' && !canRead(reference.item) ? { kind: 'capability', item: {} } : reference)
   const hasCapability = (id: number) => {
     const reference = references[id - 1]
     return reference?.kind === 'capability' && 'knowledge_id' in reference.item && !!reference.item.knowledge_id
   }
-  return { ...outcome, references, review: { ...outcome.review, requirements: outcome.review.requirements.map(requirement => ({
+  return { ...outcome, workbook, references, review: { ...outcome.review, requirements: outcome.review.requirements.map(requirement => ({
     ...requirement,
     evidence: requirement.evidence && hasCapability(requirement.evidence.source_id) ? requirement.evidence : null,
     related_source_id: requirement.related_source_id && hasCapability(requirement.related_source_id) ? requirement.related_source_id : undefined,
   })) } }
 }
 
+function validReviewOutcome(outcome: ReviewHistoryOutcome) {
+  if (!outcome) return false
+  if (outcome.status === 'interrupted') return true
+  if (outcome.status === 'failed') return typeof outcome.error === 'string' && outcome.error.length <= 1000
+  if (outcome.status !== 'completed' && outcome.status !== 'partial') return false
+  if (outcome.notice !== undefined && (typeof outcome.notice !== 'string' || outcome.notice.length > 1000)) return false
+  if (outcome.workbook !== undefined && (!Array.isArray(outcome.workbook) || !outcome.workbook.length ||
+    outcome.workbook.some(row => !row?.source || !Array.isArray(row.metrics)))) return false
+  if (outcome.review === undefined) return !!outcome.workbook
+  return Array.isArray(outcome.review?.requirements) &&
+    outcome.review.requirements.every(requirement => !!requirement) && Array.isArray(outcome.review.questions) &&
+    Array.isArray(outcome.references) && outcome.references.every(reference =>
+      reference?.kind && (reference.kind !== 'capability' || reference.item))
+}
+
+async function technicalReviewWorkbook(req: IncomingMessage, res: ServerResponse, principal: Principal, id: string) {
+  const { scope, libraries } = principal
+  const requestedId: unknown = req.method === 'POST' ? (await readBody(req))?.knowledgeId : undefined
+  if (req.method === 'POST' && (typeof requestedId !== 'string' || !/^[\w-]{1,200}$/.test(requestedId))) {
+    throw new RequestError(400, '缺少刻蚀原表标识')
+  }
+  const readVersion = async () => {
+    const { rows } = await pool.query(`SELECT input->>'kind' AS kind, workbook_source AS source, content
+      FROM customer_technical_reviews r LEFT JOIN customer_technical_review_workbooks w
+      ON w.scope=r.scope AND w.digest=r.workbook_source->>'digest' WHERE r.scope=$1 AND r.id=$2`, [scope, id])
+    if (!rows.length) throw new RequestError(404, '未找到初审记录')
+    const record = rows[0] as { kind: string; source: ReviewWorkbookSource | null; content: Buffer | null }
+    if (record.kind === 'archive') requireArchiveLibraries(libraries)
+    if (record.source && !libraries.some(library => library.id === record.source?.libraryId)) {
+      throw new RequestError(403, '当前账号无权查看本次初审使用的刻蚀原表')
+    }
+    if (record.source && typeof requestedId === 'string' && record.source.knowledgeId !== requestedId) {
+      throw new RequestError(409, '本次初审已登记另一份刻蚀原表')
+    }
+    return record
+  }
+  let record = await readVersion()
+  if (!record.source && typeof requestedId === 'string') {
+    const path = `/knowledge/${encodeURIComponent(requestedId)}`
+    const { data: file } = await upstreamJSON(path, principal.headers)
+    if (file?.file_name !== etchingWorkbookName || !libraries.some(library => library.id === file.knowledge_base_id)) {
+      throw new RequestError(403, '当前账号无权读取该刻蚀原表')
+    }
+    const bytes = Buffer.from(await (await upstream(`${path}/preview`, principal.headers, undefined, 60_000)).arrayBuffer())
+    const source: ReviewWorkbookSource = { digest: digest(bytes), libraryId: file.knowledge_base_id, knowledgeId: requestedId }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const { rowCount } = await client.query(`UPDATE customer_technical_reviews SET workbook_source=$3
+        WHERE scope=$1 AND id=$2 AND workbook_source IS NULL AND outcome IS NULL`, [scope, id, source])
+      if (rowCount) await client.query(`INSERT INTO customer_technical_review_workbooks (scope,digest,content)
+        VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [scope, source.digest, bytes])
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
+    record = await readVersion()
+  }
+  if (!record.content) throw new RequestError(404, '此初审未保存当时的刻蚀原表版本')
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store' })
+  return res.end(record.content)
+}
+
 async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse, principal: Principal, url: URL, id?: string) {
   const { scope } = principal
-  if (!id && req.method === 'POST') return json(res, 201, await createTechnicalReview(scope, await readBody(req)))
+  if (!id && req.method === 'POST') return json(res, 201, await createTechnicalReview(principal, await readBody(req)))
   if (!id && req.method === 'GET') {
     const before = url.searchParams.get('before')
+    const customer = url.searchParams.get('customer')
+    const canReadArchive = [sourceNames.leads, sourceNames.reports].every(name =>
+      principal.libraries.filter(library => library.name === name).length === 1)
+    if (customer && !canReadArchive) requireArchiveLibraries(principal.libraries)
     if (before && !reviewID.test(before)) throw new RequestError(400, '初审列表分页参数无效')
     const { rows } = await pool.query(`SELECT ${reviewSummaryColumns} FROM customer_technical_reviews
       WHERE scope=$1 AND ($2::text IS NULL OR input->>'customerKey'=$2)
+      AND ($4::boolean OR input->>'kind'<>'archive')
       AND ($3::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM customer_technical_reviews WHERE scope=$1 AND id=$3))
-      ORDER BY created_at DESC, id DESC LIMIT 21`, [scope, url.searchParams.get('customer'), before])
+      ORDER BY created_at DESC, id DESC LIMIT 21`, [scope, customer, before, canReadArchive])
     return json(res, 200, { records: rows.slice(0, 20), more: rows.length > 20 })
   }
   if (id && req.method === 'GET') {
     const { rows } = await pool.query(`SELECT ${reviewSummaryColumns}, input->>'demand' AS demand,
-      archive_source AS "archiveSource", outcome FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
+      archive_source AS "archiveSource", workbook_source IS NOT NULL AS "workbookSaved", outcome
+      FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
     if (!rows.length) return json(res, 404, '未找到初审记录')
     const record = rows[0]
+    if (record.kind === 'archive') requireArchiveLibraries(principal.libraries)
     return json(res, 200, { ...record, outcome: visibleReviewOutcome(record.outcome, principal.libraries) })
   }
   if (id && req.method === 'POST') {
     const outcome: ReviewHistoryOutcome = await readBody(req)
-    if (!outcome || !['completed', 'failed', 'interrupted'].includes(outcome.status) ||
-      (outcome.status === 'failed' && (typeof outcome.error !== 'string' || outcome.error.length > 1000)) ||
-      (outcome.status === 'completed' && ('workbook' in outcome
-        ? !Array.isArray(outcome.workbook) || !outcome.workbook.length || outcome.workbook.some(row => !row?.source || !Array.isArray(row.metrics))
-        : !Array.isArray(outcome.references) || outcome.references.some(reference => !reference?.kind || (reference.kind === 'capability' && !reference.item)) ||
-          !Array.isArray(outcome.review?.requirements) || outcome.review.requirements.some(requirement => !requirement) ||
-          !Array.isArray(outcome.review?.questions)))) throw new RequestError(400, '技术初审结果格式无效')
+    if (!validReviewOutcome(outcome)) throw new RequestError(400, '技术初审结果格式无效')
     const { rowCount } = await pool.query(`UPDATE customer_technical_reviews SET outcome=COALESCE(outcome, $3::jsonb)
       WHERE scope=$1 AND id=$2`, [scope, id, outcome])
     return rowCount ? json(res, 200, null) : json(res, 404, '未找到初审记录')
@@ -677,6 +755,13 @@ createServer(async (req, res) => {
     if (!url.pathname.startsWith(archivePath)) return json(res, 404, '接口不存在')
     const route = url.pathname.slice(archivePath.length)
     const principal = await authorize(req)
+    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+)(\/workbook)?)?$/.exec(route)
+    if (reviewRoute && (!reviewRoute[1] || reviewID.test(reviewRoute[1]))) {
+      if (!reviewRoute[2]) return await technicalReviewHistory(req, res, principal, url, reviewRoute[1])
+      if (req.method === 'GET' || req.method === 'POST') return await technicalReviewWorkbook(req, res, principal, reviewRoute[1])
+      return json(res, 405, '不支持此操作')
+    }
+    requireArchiveLibraries(principal.libraries)
     if (route === '' && req.method === 'GET') return json(res, 200, await state(principal.scope))
     if (route === '/refresh' && req.method === 'POST') {
       await startJob(principal)
@@ -703,10 +788,6 @@ createServer(async (req, res) => {
     if (route === '/research-v2/refresh' && req.method === 'POST') {
       await startJob(principal, 'research-v2')
       return json(res, 202, null)
-    }
-    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+))?$/.exec(route)
-    if (reviewRoute && (!reviewRoute[1] || reviewID.test(reviewRoute[1]))) {
-      return await technicalReviewHistory(req, res, principal, url, reviewRoute[1])
     }
     if (route === '/brief') {
       const key = url.searchParams.get('customer')
