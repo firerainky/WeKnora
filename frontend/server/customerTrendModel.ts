@@ -1,9 +1,68 @@
-import { trendLabelKey, type TrendDemand, type TrendLabel, type TrendObservation, type TrendSource } from '../src/views/customer-insights/demandTrends'
+import { processFamily, trendCoverage, trendLabelKey, type TrendDemand, type TrendLabel, type TrendObservation, type TrendSnapshot, type TrendSource } from '../src/views/customer-insights/demandTrends'
+import { standaloneProcessLabels } from '../src/views/customer-insights/customerProfile'
+import { readSemiconLeads } from '../src/views/customer-insights/semiconLeads'
+import { readSalesReports } from '../src/views/customer-insights/salesReports'
+import type { ArchiveFile } from '../src/views/customer-insights/customerArchive'
 import { digest } from './customerArchiveModel'
 import { readTrendOptions, type TrendOptions } from './customerTrendOptions'
 import { TrendModelResponseError } from './customerTrendResponse'
 
 export type TrendRecord = { source: TrendSource; fields: Record<string, string | string[]> }
+
+function trendDate(value: string) {
+  const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(value)
+  if (!match) return ''
+  const date = [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')].join('-')
+  const parsed = new Date(date)
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date ? date : ''
+}
+
+export function trendWorkbookRecords(file: ArchiveFile, bytes: ArrayBuffer, kind: TrendSource['kind']): TrendRecord[] {
+  if (kind === 'lead') return readSemiconLeads(bytes).map(({ id, sheet, row, company, date, ...fields }) => ({
+    source: { id: JSON.stringify([file.id, id]), documentId: file.id, kind, sheet, row, company, date: trendDate(date) },
+    fields: { company, date, ...fields },
+  }))
+  return readSalesReports(bytes, file.id).map(({ id, documentId, sheet, row, company, activityDate, reportDate, ...fields }) => ({
+    source: { id, documentId, kind, sheet, row, company, date: trendDate(activityDate) || trendDate(reportDate) },
+    fields: { company, activityDate, reportDate, ...fields },
+  }))
+}
+
+export function trendSourceCounts(records: TrendRecord[], demands: TrendDemand[], skipped: TrendSource[]) {
+  const excluded = new Set([...skipped.map(row => row.id), ...demands.flatMap(demand => demand.observations.map(item => item.source.id))])
+  const processMentions = records.flatMap(({ source, fields }) => {
+    if (excluded.has(source.id)) return []
+    const registration = source.kind === 'lead' ? fields.products : fields.model
+    const processes = [...new Set([registration ?? ''].flat().flatMap(standaloneProcessLabels).map(processFamily))]
+    return processes.length ? [{ source, processes }] : []
+  })
+  return { coverage: trendCoverage(records.map(record => record.source), skipped), processMentions }
+}
+
+export async function recoverTrendSourceCounts(snapshot: TrendSnapshot, read: (file: ArchiveFile) => Promise<ArrayBuffer | undefined>) {
+  const skipped = snapshot.skippedSources ?? []
+  const kinds = new Map([...skipped, ...snapshot.demands.flatMap(demand => demand.observations.map(item => item.source))]
+    .map(source => [source.documentId, source.kind]))
+  const recovered: TrendRecord[] = []
+  for (const file of snapshot.files) {
+    const bytes = await read(file)
+    if (!bytes) return undefined
+    const kind = kinds.get(file.id)
+    let records: TrendRecord[]
+    if (kind) records = trendWorkbookRecords(file, bytes, kind)
+    else {
+      try { records = trendWorkbookRecords(file, bytes, 'lead') }
+      catch { records = trendWorkbookRecords(file, bytes, 'report') }
+    }
+    recovered.push(...records)
+  }
+  const sources = recovered.map(record => record.source)
+  if (sources.filter(row => row.kind === 'lead').length !== snapshot.leadRows ||
+    sources.filter(row => row.kind === 'report').length !== snapshot.reportRows) return undefined
+  const sourceIds = new Set(sources.map(source => source.id))
+  if (skipped.some(row => !sourceIds.has(row.id))) return undefined
+  return trendSourceCounts(recovered, snapshot.demands, skipped)
+}
 type AskModel = <T>(prompt: string, input: unknown, validate: (result: unknown) => T) => Promise<T>
 type Owner = { name: string; aliases: string[]; quote: string }
 type Extracted = { owner: Owner | null; observation: TrendObservation }

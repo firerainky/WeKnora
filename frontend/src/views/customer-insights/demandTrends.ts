@@ -43,10 +43,12 @@ export type TrendSnapshot = {
   reportRows: number
   skippedSources?: TrendSource[]
   coverage?: TrendCoverage[]
+  processMentions?: TrendProcessMention[]
   demands: TrendDemand[]
 }
 
 export type TrendCoverage = { month: string; lead: number; report: number; skippedLead: number; skippedReport: number }
+export type TrendProcessMention = { source: TrendSource; processes: string[] }
 
 export function trendCoverage(sources: TrendSource[], skipped: TrendSource[]): TrendCoverage[] {
   const months = new Map<string, TrendCoverage>()
@@ -84,7 +86,7 @@ const processFamilies: Record<string, string> = {
   干法刻蚀: '刻蚀', 湿法刻蚀: '刻蚀', 'dry etching': '刻蚀', 'wet etching': '刻蚀',
 }
 
-function processFamily(name: string) {
+export function processFamily(name: string) {
   const key = trendLabelKey(name)
   const alias = [key, key.replace(/\s+/g, '')].find(value => Object.hasOwn(processFamilies, value))
   return alias ? processFamilies[alias] : name

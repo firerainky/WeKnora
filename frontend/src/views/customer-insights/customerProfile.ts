@@ -22,8 +22,12 @@ export type CustomerActivity = ActivityFields & (
 const processLabel = /^(?:(?:(?:magnetron|reactive|rf|dc) )?sputter(?:ing)?|(?:(?:dry|wet|plasma|icp|rie|icp[- ]rie) )?etch(?:ing)?|(?:磁控|反应|射频|直流)?[溅濺]射|(?:干法|乾法|湿法|濕法|等离子|icp ?|rie ?)?(?:刻[蚀蝕]|[蚀蝕]刻)|(?:磁控)?スパッタ(?:リング)?|(?:ドライ|ウェット|プラズマ|icp ?|rie ?)?エッチング)$/i
 
 export function isProcessOnlyProductLabel(value: string) {
-  return value.normalize('NFKC').split(/\s*(?:[/&+・、]|\band\b)\s*/i)
-    .every(part => processLabel.test(part.trim().replace(/\s+/g, ' ')))
+  return standaloneProcessLabels(value).length > 0
+}
+
+export function standaloneProcessLabels(value: string) {
+  const parts = value.normalize('NFKC').split(/\s*(?:[/&+・、]|\band\b)\s*/i).map(part => part.trim().replace(/\s+/g, ' '))
+  return parts.every(part => processLabel.test(part)) ? parts : []
 }
 
 export function latestCustomerProgress(company: ArchivedCompany) {

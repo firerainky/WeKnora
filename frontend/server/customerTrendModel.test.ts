@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyzeTrends, extractTrendBatch, type TrendRecord } from './customerTrendModel'
+import * as XLSX from 'xlsx'
+import { analyzeTrends, extractTrendBatch, recoverTrendSourceCounts, type TrendRecord } from './customerTrendModel'
 import { parseTrendOptions, readTrendOptions } from './customerTrendOptions'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
 import { demandStatus, firstTrendDate, firstTrendLabelDate, rankTrends } from '../src/views/customer-insights/demandTrends'
@@ -8,6 +9,23 @@ import { demandStatus, firstTrendDate, firstTrendLabelDate, rankTrends } from '.
 const record = (id: string, kind: 'lead' | 'report', date: string, notes: string): TrendRecord => ({
   source: { id, kind, date, company: '代理商甲', sheet: '合并', row: 2, documentId: kind },
   fields: { company: '代理商甲', endCustomer: kind === 'report' ? '终端厂 A' : '', notes },
+})
+
+test('rebuilds coverage and isolated process mentions from the original saved workbook', async () => {
+  const book = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+    ['会社名', '日付', '製品別', 'コメント(商談明細)'],
+    ['A', '2026/3/2', 'Etching', ''], ['B', '2026/3/3', 'Sputter', ''], ['C', '2026/4/3', 'Dry Pump', ''],
+  ]), '合并')
+  const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer
+  const snapshot = { id: 'saved', publishedAt: '', leadCustomers: 3, leadRows: 3, reportRows: 0, demands: [],
+    files: [{ id: 'lead', digest: 'abc', name: 'lead.xlsx', type: 'xlsx' as const }],
+    skippedSources: [{ ...record(JSON.stringify(['lead', '合并:3']), 'lead', '2026-03-03', '').source }],
+  }
+  const counts = await recoverTrendSourceCounts(snapshot, async () => bytes)
+  assert.deepEqual(counts?.coverage.map(row => [row.month, row.lead, row.skippedLead]), [['2026-03', 2, 1], ['2026-04', 1, 0]])
+  assert.deepEqual(counts?.processMentions.map(item => item.processes), [['刻蚀']])
+  assert.equal(await recoverTrendSourceCounts({ ...snapshot, leadRows: 4 }, async () => bytes), undefined)
 })
 
 function item(quote: string, owner = true) {

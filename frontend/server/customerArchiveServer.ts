@@ -7,9 +7,9 @@ import { buildInsightCompanies, readSalesReports, type InsightCompany } from '..
 import { digest, prepareCompany, publishCompany, validateProfile } from './customerArchiveModel'
 import { analyzeResearch } from './customerResearchModel'
 import type { ResearchReviewSource, ResearchSnapshot } from '../src/views/customer-insights/researchIssues'
-import { analyzeTrends, type TrendRecord } from './customerTrendModel'
+import { analyzeTrends, recoverTrendSourceCounts, trendSourceCounts, trendWorkbookRecords, type TrendRecord } from './customerTrendModel'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
-import { trendCoverage, type TrendSnapshot, type TrendSource } from '../src/views/customer-insights/demandTrends'
+import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/demandTrends'
 import { analyzeResearchDashboard } from './customerResearchDashboard'
 import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
 import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
@@ -298,14 +298,6 @@ async function refreshArchive(principal: Principal, job: ArchiveJob) {
   await publishSnapshot(principal.scope, snapshot, job)
 }
 
-function trendDate(value: string) {
-  const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(value)
-  if (!match) return ''
-  const date = [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')].join('-')
-  const parsed = new Date(date)
-  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date ? date : ''
-}
-
 async function loadAnalysisRecords(principal: Principal) {
   const loadLists = () => Promise.all([sourceNames.leads, sourceNames.reports].map(async name => {
     const items = await listWorkbooks(selectLibrary(principal.libraries, name), principal.headers)
@@ -321,21 +313,17 @@ async function loadAnalysisRecords(principal: Principal) {
   for (const file of leadDocs) {
     const workbook = await loadWorkbook(principal, file)
     files.push(workbook.metadata)
-    for (const { id, sheet, row, company, date, ...fields } of readSemiconLeads(workbook.bytes)) {
-      const source = { id: JSON.stringify([file.id, id]), documentId: file.id, kind: 'lead' as const, sheet, row, company, date: trendDate(date) }
-      records.push({ source, fields: { company, date, ...fields } })
-      leadCustomers.add(normalizeCompany(company))
-      leadRows++
-    }
+    const extracted = trendWorkbookRecords(workbook.metadata, workbook.bytes, 'lead')
+    for (const { source } of extracted) leadCustomers.add(normalizeCompany(source.company))
+    records.push(...extracted)
+    leadRows += extracted.length
   }
   for (const file of reportDocs) {
     const workbook = await loadWorkbook(principal, file)
     files.push(workbook.metadata)
-    for (const { id, documentId, sheet, row, company, activityDate, reportDate, ...fields } of readSalesReports(workbook.bytes, file.id)) {
-      const source = { id, documentId, kind: 'report' as const, sheet, row, company, date: trendDate(activityDate) || trendDate(reportDate) }
-      records.push({ source, fields: { company, activityDate, reportDate, ...fields } })
-      reportRows++
-    }
+    const extracted = trendWorkbookRecords(workbook.metadata, workbook.bytes, 'report')
+    records.push(...extracted)
+    reportRows += extracted.length
   }
   return { leadDocs, reportDocs, loadLists, files, records, leadCustomers: leadCustomers.size, leadRows, reportRows }
 }
@@ -411,8 +399,23 @@ async function refreshTrends(principal: Principal, job: ArchiveJob) {
   if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
     throw new Error('分析期间源文件已更新，请重新分析')
   }
-  const coverage = trendCoverage(records.map(record => record.source), skippedSources)
-  await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, leadCustomers, leadRows, reportRows, skippedSources, coverage, demands }, job)
+  const counts = trendSourceCounts(records, demands, skippedSources)
+  await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, leadCustomers, leadRows, reportRows, skippedSources, demands, ...counts }, job)
+}
+
+async function trendPublication(principal: Principal) {
+  const key = publicationKey(principal.scope, 'trends')
+  const publication = await state(key)
+  const snapshot: TrendSnapshot | null = publication.snapshot
+  if (!snapshot || (snapshot.coverage && snapshot.processMentions)) return publication
+  const counts = await recoverTrendSourceCounts(snapshot, async file => {
+    const { rows } = await pool.query('SELECT content FROM customer_archive_workbooks WHERE scope=$1 AND digest=$2', [principal.scope, file.digest])
+    return rows[0] ? Uint8Array.from(rows[0].content).buffer : undefined
+  }).catch(() => undefined)
+  if (!counts) return publication
+  await pool.query(`UPDATE customer_archive_publications SET snapshot=snapshot || $3::jsonb
+    WHERE scope=$1 AND snapshot->>'id'=$2 AND NOT (snapshot ? 'processMentions')`, [key, snapshot.id, JSON.stringify(counts)])
+  return { ...publication, snapshot: { ...snapshot, ...counts } }
 }
 
 async function refreshResearch(principal: Principal, job: ArchiveJob) {
@@ -781,7 +784,7 @@ createServer(async (req, res) => {
       }
       return json(res, 200, await customerOverview(principal, body.customer, body.snapshotId))
     }
-    if (route === '/trends' && req.method === 'GET') return json(res, 200, await state(publicationKey(principal.scope, 'trends')))
+    if (route === '/trends' && req.method === 'GET') return json(res, 200, await trendPublication(principal))
     if (route === '/trends/refresh' && req.method === 'POST') {
       await startJob(principal, 'trends')
       return json(res, 202, null)

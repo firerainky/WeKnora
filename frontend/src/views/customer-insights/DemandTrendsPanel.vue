@@ -8,7 +8,8 @@ const emit = defineEmits<{ start: []; source: [source: TrendSource] }>()
 const source = ref<TrendFilter>('all')
 const month = ref('')
 const selection = ref<{ dimension: TrendDimension; key: string }>()
-const list = ref<'confirmed' | 'progress' | 'interest' | 'review'>('confirmed')
+const list = ref<'confirmed' | 'progress' | 'interest' | 'review' | 'mentions'>('confirmed')
+const reviewReason = ref<'all' | 'customer' | 'duplicate'>('all')
 const detailPanel = ref<HTMLElement>()
 const limit = ref(20)
 const sourceOptions = [{ value: 'all', label: '全部来源' }, { value: 'lead', label: '展会线索' }, { value: 'report', label: '营业报告' }] as const
@@ -47,6 +48,10 @@ const progressed = computed(() => allConfirmed.value.filter(demand => activity.v
 const periodDemands = computed(() => demands.value.filter(demand => observations(demand).length))
 const interest = computed(() => periodDemands.value.filter(demand => demandStatus({ ...demand, observations: observations(demand) }, 'all') === 'interest'))
 const review = computed(() => periodDemands.value.filter(demand => status.value.get(demand.id) === 'review'))
+const reviewRows = computed(() => review.value.filter(demand => reviewReason.value === 'all' ||
+  (reviewReason.value === 'customer' ? !demand.customerId : !!demand.customerId)))
+const mentions = computed(() => (snapshot.value?.processMentions ?? []).filter(({ source: row }) =>
+  (source.value === 'all' || row.kind === source.value) && (!month.value || row.date.slice(0, 7) === month.value)))
 const selectedMonth = computed(() => monthly.value.find(item => item.month === month.value))
 const rankings = computed(() => trendDimensions.filter(({ key }) => key !== 'applications' || demands.value.some(demand =>
   demand.observations.some(item => item.applications.length))).map(({ key, title }) => ({ key, title, rows: rankTrends(confirmed.value, source.value, key, month.value) })))
@@ -59,7 +64,7 @@ const selectedMonthly = computed(() => {
   return countMonths(row?.demands.map(demand => firstTrendLabelDate(demand, filter.dimension, filter.key, source.value)) ?? [])
 })
 const selectedMonthMax = computed(() => Math.max(1, ...selectedMonthly.value.map(row => row.count)))
-const details = computed(() => list.value === 'review' ? review.value : list.value === 'interest' ? interest.value
+const details = computed(() => list.value === 'review' ? reviewRows.value : list.value === 'interest' ? interest.value
   : list.value === 'progress' ? progressed.value : selected.value?.demands ?? confirmed.value)
 const customerCount = computed(() => new Set(confirmed.value.map(demand => demand.customerId)).size)
 
@@ -79,8 +84,8 @@ function title(demand: TrendDemand) {
 }
 
 watch([source, snapshot], () => { month.value = '' })
-watch([source, month, snapshot], () => { selection.value = undefined; list.value = 'confirmed'; limit.value = 20 })
-watch([selection, list], () => { limit.value = 20 })
+watch([source, month, snapshot], () => { selection.value = undefined; list.value = 'confirmed'; reviewReason.value = 'all'; limit.value = 20 })
+watch([selection, list, reviewReason], () => { limit.value = 20 })
 </script>
 
 <template>
@@ -142,8 +147,12 @@ watch([selection, list], () => { limit.value = 20 })
           <button type="button" :aria-pressed="list === 'progress'" @click="list = 'progress'; selection = undefined">有进展 {{ progressed.length }}</button>
           <button type="button" :aria-pressed="list === 'interest'" @click="list = 'interest'; selection = undefined">初步兴趣 {{ interest.length }}</button>
           <button type="button" :aria-pressed="list === 'review'" @click="list = 'review'; selection = undefined">待确认 {{ review.length }}</button>
+          <button v-if="snapshot.processMentions" type="button" :aria-pressed="list === 'mentions'" @click="list = 'mentions'; selection = undefined">仅登记工艺 {{ mentions.length }}</button>
         </div>
       </div>
+      <label v-if="list === 'review'" class="review-filter">待确认原因 <select v-model="reviewReason">
+        <option value="all">全部</option><option value="customer">客户归属</option><option value="duplicate">可能与现有需求重复</option>
+      </select></label>
       <div v-if="selected && selectedMonthly.length" class="label-history">
         <p class="muted">每月首次明确涉及「{{ selected.label }}」的需求数</p>
         <div class="months">
@@ -152,8 +161,18 @@ watch([selection, list], () => { limit.value = 20 })
           </div>
         </div>
       </div>
-      <p v-if="!details.length" class="muted">当前筛选下暂无记录。</p>
-      <details v-for="demand in details.slice(0, limit)" :key="demand.id" class="demand">
+      <template v-if="list === 'mentions'">
+        <p class="muted">原表登记了工艺，同一条记录中未提取到明确需求或初步兴趣。</p>
+        <p v-if="!mentions.length" class="muted">当前筛选下暂无记录。</p>
+        <article v-for="item in mentions.slice(0, limit)" :key="item.source.id" class="demand">
+          <strong>{{ item.processes.join('、') }}</strong> · {{ item.source.company }} · {{ item.source.date || '日期未填写' }}
+          <button class="link" type="button" @click="emit('source', item.source)">{{ item.source.kind === 'lead' ? '展会线索' : '营业报告' }} · {{ item.source.sheet }} 第 {{ item.source.row }} 行</button>
+        </article>
+        <t-button v-if="limit < mentions.length" variant="text" @click="limit += 20">显示更多（共 {{ mentions.length }} 条）</t-button>
+      </template>
+      <template v-else>
+        <p v-if="!details.length" class="muted">当前筛选下暂无记录。</p>
+        <details v-for="demand in details.slice(0, limit)" :key="demand.id" class="demand">
         <summary><strong>{{ title(demand) }}</strong> · {{ demand.customer || '归属待确认' }}<span v-if="firstDates.get(demand.id)"> · 首次明确 {{ firstDates.get(demand.id) }}</span></summary>
         <p v-if="!demand.customerId || demand.needsReview" class="muted">{{ !demand.customerId ? '客户归属待确认' : '是否与已有需求重复待确认' }}</p>
         <article v-for="item in observations(demand)" :key="item.id" class="evidence">
@@ -165,8 +184,9 @@ watch([selection, list], () => { limit.value = 20 })
           <p v-if="item.products.length || item.applications.length" class="muted">{{ [...item.products, ...item.applications].join(' · ') }}</p>
           <p v-for="[key, labels] in [['材料', item.materials], ['工艺', item.processes]] as const" v-show="labels.length" :key="key" class="muted">{{ key }} · {{ labels.map(label => `${label.name}${label.role ? `（${label.role}）` : ''}${label.status === 'option' ? '〔备选〕' : ''}`).join('、') }}</p>
         </article>
-      </details>
-      <t-button v-if="limit < details.length" variant="text" @click="limit += 20">显示更多（共 {{ details.length }} 条）</t-button>
+        </details>
+        <t-button v-if="limit < details.length" variant="text" @click="limit += 20">显示更多（共 {{ details.length }} 条）</t-button>
+      </template>
     </section>
   </template>
 </template>
@@ -186,6 +206,7 @@ p { margin: 6px 0; }
 .row { flex-wrap: wrap; }
 .filters { justify-content: flex-start; }
 .filters select { margin-left: 4px; }
+.review-filter { display: inline-flex; gap: 6px; align-items: center; margin: 8px 0; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 12px; }
 .stats div { padding: 12px 14px; border-top: 2px solid var(--ucip-accent); border-radius: 8px; background: var(--ucip-paper); }
 .stats dd { margin: 2px 0; color: var(--ucip-accent); font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
