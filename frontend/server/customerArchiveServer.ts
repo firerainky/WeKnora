@@ -491,10 +491,7 @@ async function refreshResearchV2(principal: Principal, job: ResearchDashboardJob
   await saveJob(key, job)
   const { leadDocs, reportDocs, loadLists, files, records } = await loadAnalysisRecords(principal)
   const ask = analysisModel(principal, '研发洞察2.0', '研发洞察2.0')
-  const today = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date())
-  const analysis = await analyzeResearchDashboard(records, today, ask,
+  const analysis = await analyzeResearchDashboard(records, ask,
     topics => researchV2References(principal, topics),
     async work => { Object.assign(job, work); await saveJob(key, job) })
   const [currentLead, currentReports] = await loadLists()
@@ -794,7 +791,9 @@ createServer(async (req, res) => {
       await startJob(principal, 'research')
       return json(res, 202, null)
     }
-    if (route === '/research-v2' && req.method === 'GET') return json(res, 200, await state(jobKey(principal, 'research-v2')))
+    if (route === '/research-v2' && req.method === 'GET') {
+      return json(res, 200, { ...await state(jobKey(principal, 'research-v2')), analysisScope: 'all' })
+    }
     if (route === '/research-v2/refresh' && req.method === 'POST') {
       await startJob(principal, 'research-v2')
       return json(res, 202, null)

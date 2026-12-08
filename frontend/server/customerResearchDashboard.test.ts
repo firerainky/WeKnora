@@ -41,9 +41,9 @@ test('requires a technical passage and independently attributable conference aut
   assert.equal(researchCollaborationPassage(source, '某中心', 'InP · 刻蚀'), undefined)
 })
 
-test('uses adjacent 90-day report windows and computes shares from deduplicated customer evidence', async () => {
+test('includes old and undated records in the full analysis and deduplicates customers', async () => {
   const phases: string[] = []
-  const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
+  const result = await analyzeResearchDashboard(records, async (_prompt, input, validate) => {
     if (Array.isArray(input)) return validate(extract(input))
     const { evidence, topics } = input as { evidence: { id: string; kind: string }[]; topics: { id: string }[] }
     const reference = evidence.find(item => item.kind === 'meeting')!
@@ -53,14 +53,12 @@ test('uses adjacent 90-day report windows and computes shares from deduplicated 
     })
   }, async topics => ({ lookup: 'complete', evidence: [{ ...meeting, topicIds: [topics[0].id] }] }), async work => { phases.push(work.phase!) })
 
-  assert.deepEqual(result.period, {
-    start: '2026-01-31', end: '2026-04-30', priorStart: '2025-11-02', priorEnd: '2026-01-30', comparable: true,
-  })
-  assert.deepEqual(result.counts, { customers: 2, reports: 2, leads: 1, undated: 1, unreviewed: 0 })
-  assert.equal(result.topics[0].priorCustomers, 1)
-  assert.equal(result.topics[0].growth, 100)
-  assert.equal(result.topics[0].metrics[0].customers, 2)
-  assert.equal(result.topics[0].metrics[0].evidenceIds.length, 3)
+  assert.deepEqual(result.coverage, { kind: 'all', firstDate: '2025-10-01', lastDate: '2027-01-01' })
+  assert.deepEqual(result.counts, { customers: 4, reports: 6, leads: 1, undated: 1, unreviewed: 0 })
+  assert.equal(result.topics[0].metrics[0].customers, 4)
+  assert.equal(result.topics[0].metrics[0].evidenceIds.length, 7)
+  assert.ok(result.evidence.some(item => item.kind === 'row' && item.source.date === '2025-10-01'))
+  assert.ok(result.evidence.some(item => item.kind === 'row' && !item.source.date))
   assert.equal(result.collaborations[0].evidenceIds[1], 'meeting')
   assert.equal(result.collaborations[0].plan?.matchQuote, meeting.quote)
   assert.equal(result.recommendations[0].plan?.deliverable, validationPlan.deliverable)
@@ -68,12 +66,12 @@ test('uses adjacent 90-day report windows and computes shares from deduplicated 
 })
 
 test('rejects invented targets and collaborators', async () => {
-  await assert.rejects(analyzeResearchDashboard(records, '2026-12-03',
+  await assert.rejects(analyzeResearchDashboard(records,
     async (_prompt, input, validate) => validate(extract(input, '片内均匀性 < 1%')),
     async () => ({ lookup: 'unavailable', evidence: [] }), async () => {},
   ), /均未通过模型引用校验/)
 
-  const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
+  const result = await analyzeResearchDashboard(records, async (_prompt, input, validate) => {
     if (Array.isArray(input)) return validate(extract(input))
     const { evidence, topics } = input as { evidence: { id: string; kind: string }[]; topics: { id: string }[] }
     const reference = evidence.find(item => item.kind === 'meeting')!
@@ -91,8 +89,8 @@ test('rejects invented targets and collaborators', async () => {
   assert.equal(result.brief.length, 1)
 })
 
-test('omits growth when a comparison row fails validation, while retaining current evidence', async () => {
-  const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
+test('keeps accepted historical and undated evidence when individual rows fail validation', async () => {
+  const result = await analyzeResearchDashboard(records, async (_prompt, input, validate) => {
     if (Array.isArray(input)) {
       const failedIndex = input.findIndex(item => item.kind === 'report' && item.fields.company === 'A公司' && input.length > 1)
       const output = extract(input)
@@ -103,13 +101,13 @@ test('omits growth when a comparison row fails validation, while retaining curre
     return validate({ recommendations: [], collaborations: [], brief: [finding] })
   }, async () => ({ lookup: 'unavailable', evidence: [] }), async () => {})
 
-  assert.equal(result.counts.unreviewed, 2)
-  assert.equal(result.topics[0].growth, null)
-  assert.equal(result.topics[0].customers, 2)
+  assert.equal(result.counts.unreviewed, 3)
+  assert.equal(result.coverage.firstDate, '2025-10-01')
+  assert.equal(result.topics[0].customers, 4)
 })
 
 test('keeps topic results and uses an evidence-backed verification plan when synthesis provides no valid action', async () => {
-  const result = await analyzeResearchDashboard(records, '2026-12-03', async (_prompt, input, validate) => {
+  const result = await analyzeResearchDashboard(records, async (_prompt, input, validate) => {
     if (Array.isArray(input)) return validate(extract(input))
     const { topics } = input as { topics: { id: string }[] }
     return validate({
@@ -117,7 +115,7 @@ test('keeps topic results and uses an evidence-backed verification plan when syn
       collaborations: [], brief: [],
     })
   }, async () => ({ lookup: 'unavailable', evidence: [] }), async () => {})
-  assert.equal(result.topics[0].customers, 2)
+  assert.equal(result.topics[0].customers, 4)
   assert.equal(result.recommendations.length, 1)
   assert.match(result.recommendations[0].id, /^verification-/)
   assert.equal(result.collaborations.length, 0)

@@ -61,8 +61,6 @@ export type ResearchDashboardTopic = {
   id: string
   label: string
   customers: number
-  priorCustomers: number
-  growth: number | null
   evidenceIds: string[]
   metrics: ResearchDashboardMetric[]
 }
@@ -129,7 +127,7 @@ export function researchVerificationPlans(topics: ResearchDashboardTopic[]): Res
       const names = metrics.map(metric => metric.label).join('、')
       return {
         id: `verification-${topic.id}`, title: `核对${topic.label}的验证条件`,
-        summary: `当期有 ${topic.customers} 家客户涉及该主题，先核对${names}的客户口径。`,
+        summary: `全量资料中有 ${topic.customers} 家客户涉及该主题，先核对${names}的客户口径。`,
         detail: '', evidenceIds: [...new Set(metrics.flatMap(metric => metric.evidenceIds))].slice(0, 8),
         plan: {
           topicId: topic.id,
@@ -144,7 +142,7 @@ export function researchVerificationPlans(topics: ResearchDashboardTopic[]): Res
 export type ResearchDashboardSnapshot = {
   id: string
   publishedAt: string
-  period: { start: string; end: string; priorStart: string; priorEnd: string; comparable: boolean }
+  coverage?: { kind: 'all'; firstDate: string | null; lastDate: string | null }
   counts: { customers: number; reports: number; leads: number; undated: number; unreviewed: number }
   topics: ResearchDashboardTopic[]
   recommendations: ResearchDashboardFinding[]
@@ -158,4 +156,4 @@ export type ResearchDashboardSnapshot = {
 
 export type ResearchDashboardPhase = 'loading' | 'extracting' | 'retrieving' | 'synthesizing'
 export type ResearchDashboardJob = ArchiveJob & { phase?: ResearchDashboardPhase }
-export type ResearchDashboardState = { snapshot: ResearchDashboardSnapshot | null; job: ResearchDashboardJob | null }
+export type ResearchDashboardState = { snapshot: ResearchDashboardSnapshot | null; job: ResearchDashboardJob | null; analysisScope?: 'all' }

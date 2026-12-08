@@ -8,8 +8,7 @@ const pages = [
   { id: 'customers', label: '客户档案' },
   { id: 'review', label: '技术初审' },
   { id: 'trends', label: '需求趋势' },
-  { id: 'research', label: '研发洞察' },
-  { id: 'research-v2', label: '研发洞察2.0' },
+  { id: 'research-v2', label: '研发洞察' },
 ] as const
 
 function location(page: typeof pages[number]['id']) {

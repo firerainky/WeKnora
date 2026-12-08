@@ -121,12 +121,14 @@ const router = createRouter({
           component: () => import("../views/customer-insights/CustomerInsights.vue"),
         },
         {
-          path: "customer-insights/research-v2",
+          path: "customer-insights/research",
+          alias: "customer-insights/research-v2",
           name: "customerResearchDashboard",
           component: () => import("../views/customer-insights/ResearchDashboard.vue"),
         },
         {
-          path: "customer-insights/research-v2/:section/:id?",
+          path: "customer-insights/research/:section/:id?",
+          alias: "customer-insights/research-v2/:section/:id?",
           name: "customerResearchDashboardDetail",
           component: () => import("../views/customer-insights/ResearchDashboard.vue"),
         },
@@ -320,6 +322,11 @@ router.beforeEach(async (to, from, next) => {
   if (to.path === '/platform/settings' && isToolboxSection(to.query.section)) {
     next({ ...toolboxLocation(to.query.section,
       typeof to.query.sandboxId === 'string' ? to.query.sandboxId : undefined), replace: true })
+    return
+  }
+
+  if (to.name === 'customerInsights' && to.query.tab === 'research') {
+    next({ name: 'customerResearchDashboard', replace: true })
     return
   }
 

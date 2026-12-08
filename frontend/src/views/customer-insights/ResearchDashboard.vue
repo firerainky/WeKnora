@@ -24,9 +24,16 @@ const starting = ref(false)
 const error = ref('')
 let workspaceVersion = 0
 let poll: ReturnType<typeof setTimeout> | undefined
+let migrationStarted = false
 
 const main = ref<HTMLElement>()
-const snapshot = computed(() => state.value.snapshot)
+const snapshot = computed(() => state.value.snapshot?.coverage?.kind === 'all' ? state.value.snapshot : null)
+const hasLegacySnapshot = computed(() => !!state.value.snapshot && !snapshot.value)
+const coverageLabel = computed(() => {
+  const coverage = snapshot.value?.coverage
+  if (!coverage?.firstDate || !coverage.lastDate) return '全量资料 · 原表未登记有效日期'
+  return `全量资料 · 有日期记录 ${coverage.firstDate} 至 ${coverage.lastDate}`
+})
 const topics = computed(() => {
   const value = snapshot.value
   return value?.topics.map(topic => ({ ...topic, metrics: normalizeResearchMetrics(topic.metrics, value.evidence) })) ?? []
@@ -99,13 +106,6 @@ const previewLocate = computed<SourceLocateRequest | undefined>(() => {
   }
 })
 
-const growthLabel = (value: number | null) => value === null ? '—' : `${value > 0 ? '↑' : value < 0 ? '↓' : ''}${Math.abs(value)}%`
-const growthNote = computed(() => {
-  if (snapshot.value?.counts.unreviewed) return '部分资料未通过引用校验，暂不计算环比。'
-  if (!snapshot.value?.period.comparable) return '前90天的资料覆盖不足'
-  return '前90天无该主题客户基数'
-})
-
 function errorMessage(cause: unknown, fallback: string) {
   const problem = cause as { message?: string; response?: { data?: { message?: string } } } | undefined
   return problem?.response?.data?.message || problem?.message || fallback
@@ -124,6 +124,11 @@ async function readState(version: number) {
     if (version === workspaceVersion) {
       loading.value = false
       if (running.value) poll = setTimeout(() => void readState(version), 3500)
+      else if (state.value.analysisScope === 'all' && hasLegacySnapshot.value && !migrationStarted && !error.value &&
+        state.value.job?.state !== 'failed') {
+        migrationStarted = true
+        void start()
+      }
     }
   }
 }
@@ -194,6 +199,7 @@ watch([() => auth.effectiveTenantId, () => auth.currentUserId], () => {
   starting.value = false
   error.value = ''
   state.value = { snapshot: null, job: null }
+  migrationStarted = false
   resetPreview()
   void readState(++workspaceVersion)
 }, { immediate: true })
@@ -233,12 +239,13 @@ onBeforeUnmount(() => {
       <template v-if="!section">
         <section class="ucip-cover dashboard-cover" aria-labelledby="analysis-title">
           <div>
-            <h2 id="analysis-title">研发需求观察</h2>
-            <p v-if="snapshot">截至最近资料记录的 90 天 · {{ snapshot.period.start }} 至 {{ snapshot.period.end }}</p>
-            <p v-else>按资料最近记录日回看 90 天，汇总共性需求和验证机会。</p>
+            <h2 id="analysis-title">全量研发需求观察</h2>
+            <p v-if="snapshot">{{ coverageLabel }}</p>
+            <p v-else-if="hasLegacySnapshot">全量结果发布后会显示在这里。</p>
+            <p v-else>分析全部启用的展会线索与营业报告，汇总共性需求和验证机会。</p>
             <RouterLink v-if="briefItems.length" class="ucip-cover-action" :to="details('brief')">查看研发建议简报</RouterLink>
             <button v-else class="ucip-cover-action" type="button" :disabled="loading || starting || running" @click="start">
-              生成研发建议简报
+              生成全量研发分析
             </button>
           </div>
           <dl class="ucip-cover-stats">
@@ -250,17 +257,15 @@ onBeforeUnmount(() => {
           <div class="highlights">
             <RouterLink v-if="snapshot && primary" class="feature tile" :to="details('topic', primary.id)">
               <small>客户覆盖最多</small>
-              <h3>{{ primary.label }}{{ primary.growth !== null && primary.growth > 0 ? '需求增长' : '' }}</h3>
+              <h3>{{ primary.label }}</h3>
               <p>查看客户关注点和原始记录</p>
               <div class="feature-result">
                 <strong>{{ primary.customers }} 家</strong>
-                <span v-if="primary.growth !== null">前期 {{ primary.priorCustomers }} 家 · {{ growthLabel(primary.growth) }}</span>
               </div>
             </RouterLink>
             <div v-else class="feature tile">
               <h3>{{ snapshot ? '暂无可汇总的研发主题' : '研发需求主题' }}</h3>
-              <p>{{ snapshot ? '所选资料窗口内未提取到可归属客户的技术需求。' : '生成分析后可查看技术热点和原始记录。' }}</p>
-              <div class="feature-result"><strong>—</strong><span>90天趋势</span></div>
+              <p>{{ snapshot ? '所分析的资料中暂无可汇总的多客户技术需求。' : '全量分析发布后可查看技术热点和原始记录。' }}</p>
             </div>
             <section v-if="sharedTopics.length" class="topic-chart" aria-labelledby="shared-topic-title">
               <h3 id="shared-topic-title">多客户研发主题</h3>
@@ -285,13 +290,9 @@ onBeforeUnmount(() => {
 
           <footer v-if="snapshot" class="analysis-footer">
             <p>
-              <template v-if="snapshot.counts.customers">
-                统计窗口 {{ snapshot.period.start }} 至 {{ snapshot.period.end }}（截至资料最近记录日）
-                · {{ snapshot.counts.leads }} 条展会线索
-              </template>
-              <template v-else>当前资料暂无可用于统计的记录日期</template>
-              <template v-if="snapshot.counts.undated"> · {{ snapshot.counts.undated }} 条无有效日期记录未计入</template>
-              <template v-if="snapshot.counts.unreviewed"> · 两期共 {{ snapshot.counts.unreviewed }} 条记录未通过引用校验</template>
+              共读取 {{ snapshot.counts.leads }} 条展会线索、{{ snapshot.counts.reports }} 条营业报告
+              <template v-if="snapshot.counts.undated"> · {{ snapshot.counts.undated }} 条未登记有效日期，已送分析</template>
+              <template v-if="snapshot.counts.unreviewed"> · {{ snapshot.counts.unreviewed }} 条记录未通过引用校验</template>
             </p>
             <button type="button" class="inline-action" :disabled="starting || running" @click="start">重新分析</button>
           </footer>
@@ -357,10 +358,10 @@ onBeforeUnmount(() => {
       <template v-else-if="!loading">
         <section class="ucip-panel panel detail">
           <p class="kicker">{{ section === 'topic' ? '客户需求主题' : section === 'metric' ? '客户关注指标' :
-            section === 'recommendation' ? 'AI 建议' : section === 'collaboration' ? '潜在产学研合作机会' : '研发洞察2.0' }}</p>
+            section === 'recommendation' ? 'AI 建议' : section === 'collaboration' ? '潜在产学研合作机会' : '研发洞察' }}</p>
           <h2>{{ detailTitle }}</h2>
           <p v-if="snapshot && (selectedTopic || selectedFinding || brief.length)" class="description">
-            资料窗口 {{ snapshot.period.start }} 至 {{ snapshot.period.end }} · 发布于 {{ new Date(snapshot.publishedAt).toLocaleString('zh-CN') }}
+            {{ coverageLabel }} · 发布于 {{ new Date(snapshot.publishedAt).toLocaleString('zh-CN') }}
           </p>
           <template v-if="selectedTopic">
             <template v-if="selectedMetric">
@@ -373,9 +374,7 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <p class="detail-stat">{{ selectedTopic.customers }} 家客户</p>
-              <p>当期按公司名称去重。
-                {{ selectedTopic.growth === null ? growthNote : `前90天有 ${selectedTopic.priorCustomers} 家客户，环比 ${growthLabel(selectedTopic.growth)}。` }}
-              </p>
+              <p>全量资料中提出此主题的客户，按公司名称去重。</p>
               <ul v-if="selectedTopic.metrics.length" class="metric-links">
                 <li v-for="metric in selectedTopic.metrics" :key="metric.id">
                   <RouterLink class="pill" :to="details('metric', metric.id)">{{ metric.label }} · {{ metric.customers }} 家</RouterLink>
