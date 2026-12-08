@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import DemandMonthlyChart from './DemandMonthlyChart.vue'
 import { demandStatus, firstTrendDate, firstTrendLabelDate, monthlyDemandTrend, rankTrends, trendActivity, trendDimensions, trendObservations, type TrendDemand, type TrendDimension, type TrendFilter, type TrendSource, type TrendState } from './demandTrends'
 
 const props = defineProps<{ state: TrendState; loading: boolean; starting: boolean; error: string; leadCount: number | null }>()
@@ -74,10 +73,6 @@ function selectRanking(dimension: TrendDimension, key: string) {
   if (selection.value) detailPanel.value?.scrollIntoView({ block: 'start' })
 }
 
-function selectMonth(value: string) {
-  month.value = month.value === value ? '' : value
-}
-
 function title(demand: TrendDemand) {
   const items = observations(demand)
   return (items.find(item => item.stage === 'confirmed') || items[0])?.title
@@ -117,10 +112,9 @@ watch([selection, list, reviewReason], () => { limit.value = 20 })
       </dl>
       <p class="muted" v-if="selectedMonth?.records === 0">该来源在本月没有资料覆盖。</p>
       <p class="muted" v-else-if="selectedMonth?.records != null">本月 {{ selectedMonth.records }} 条资料，{{ selectedMonth.skipped }} 条待处理。<template v-if="source === 'all'">展会线索 {{ selectedMonth.leads }} 条，营业报告 {{ selectedMonth.reports }} 条。</template></p>
-      <p class="muted">新增按跨来源首次明确的日期计数。进展按后续记录的日期计数；按月柱形比较时，同一需求当月最多计一次。</p>
+      <p class="muted">新增按跨来源首次明确的日期计数。进展按后续记录的日期计数，同一需求当月最多计一次。</p>
     </section>
 
-    <DemandMonthlyChart :rows="monthly" :selected="month" @select="selectMonth" />
     <details v-if="snapshot.skippedSources?.length" class="ucip-panel source-coverage">
       <summary>资料覆盖 · {{ snapshot.leadRows + snapshot.reportRows - snapshot.skippedSources.length }} / {{ snapshot.leadRows + snapshot.reportRows }} 条已分析，{{ snapshot.skippedSources.length }} 条待处理</summary>
       <ul><li v-for="item in snapshot.skippedSources" :key="item.id">
