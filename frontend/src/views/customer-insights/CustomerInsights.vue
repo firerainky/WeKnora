@@ -13,6 +13,7 @@ import CustomerInsightsHeader from './CustomerInsightsHeader.vue'
 import CustomerOverviewFields from './CustomerOverviewFields.vue'
 import CustomerDemandTable from './CustomerDemandTable.vue'
 import CustomerTechnicalReview from './CustomerTechnicalReview.vue'
+import ProcessComparison from './ProcessComparison.vue'
 import { countReviewableDemands } from './customerTechnicalReview'
 import { etchingWorkbookName, isEtchingWorkbook, type EtchingWorkbookSource } from './etchingWorkbookReview'
 import DemandTrendsPanel from './DemandTrendsPanel.vue'
@@ -85,6 +86,7 @@ const customerBriefStatus = ref('')
 const chosenRow = ref<RowPreview>()
 const chosenReference = ref<ReferenceSourceTarget>()
 const previewVisible = ref(false)
+const previewOpened = ref(false)
 let loadVersion = 0
 let searchVersion = 0
 let archiveVersion = 0
@@ -95,7 +97,14 @@ let trendsVersion = 0
 let briefRequest: AbortController | undefined
 
 const isReviewPage = computed(() => route.name === 'customerInsightTechnicalReview')
+const isProcessComparison = computed(() => isReviewPage.value && route.query.review === 'process')
+const comparisonDemand = ref('')
+function openProcessComparison(demand: string) {
+  comparisonDemand.value = demand
+  void router.push({ name: 'customerInsightTechnicalReview', query: { ...route.query, review: 'process' } })
+}
 const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
+watch(selectedCompanyKey, () => { comparisonDemand.value = '' })
 const isManualReview = computed(() => isReviewPage.value && !selectedCompanyKey.value)
 const activeTab = computed(() => {
   const tab = route.query.tab
@@ -176,15 +185,9 @@ const researchReviewGroups = computed(() => [
 ].filter(group => group.rows.length))
 
 const rowLocate = computed<SourceLocateRequest | undefined>(() => {
-  const lead = chosenRow.value
-  if (!lead) return
-  return {
-    token: 1,
-    quotes: [lead.company],
-    locators: [{
-      type: 'sheet', mapping: 'exact', sheet: lead.sheet, row_start: lead.row, row_end: lead.row, quote: lead.company,
-    }],
-  }
+  const source = chosenRow.value
+  if (!source || !previewOpened.value) return
+  return { token: 1, quotes: [], locators: [], spreadsheetRow: { sheet: source.sheet, row: source.row } }
 })
 
 function showCustomerTab(view: 'profile' | 'brief' | 'review') {
@@ -714,6 +717,7 @@ const evidenceLabels: Record<EvidenceKind, string> = {
 
 watch([() => auth.effectiveTenantId, () => auth.currentUserId], () => {
   resetAnalysis()
+  comparisonDemand.value = ''
   previewVersion++
   previewVisible.value = false
   archive.value = { snapshot: null, job: null }
@@ -788,13 +792,25 @@ onBeforeUnmount(() => {
 <template>
   <main class="ucip-page">
     <div class="ucip-workspace">
-      <CustomerInsightsHeader :active="activeTab" :title="isReviewPage ? '技术初审' : undefined" />
+      <CustomerInsightsHeader :active="activeTab" />
 
-      <template v-if="isManualReview">
+      <nav v-if="isReviewPage" class="review-subnav" aria-label="技术初审功能">
+        <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { ...route.query, review: undefined } }"
+          v-slot="{ href, navigate }" custom>
+          <a :href="href" :aria-current="!isProcessComparison ? 'page' : undefined" @click="navigate">需求初审</a>
+        </RouterLink>
+        <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { ...route.query, review: 'process' } }"
+          v-slot="{ href, navigate }" custom>
+          <a :href="href" :aria-current="isProcessComparison ? 'page' : undefined" @click="navigate">工艺对照</a>
+        </RouterLink>
+      </nav>
+      <ProcessComparison v-if="isProcessComparison" :key="`process:${auth.effectiveTenantId}:${auth.currentUserId}:${selectedCompanyKey}`"
+        :initial-demand="comparisonDemand" />
+      <template v-else-if="isManualReview">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
           :search-capabilities="searchReviewCapabilities" :sources-loading="isLoading"
-          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
+          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @process-comparison="openProcessComparison" />
       </template>
 
       <template v-else-if="activeTab === 'trends'">
@@ -1093,7 +1109,7 @@ onBeforeUnmount(() => {
           <CustomerTechnicalReview v-else-if="customerTab === 'review'"
             :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
             :company="selectedCompany" :snapshot-id="archive.snapshot?.id" :search-capabilities="searchReviewCapabilities"
-            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
+            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @process-comparison="openProcessComparison" />
           <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>
             <p v-if="!brief" class="muted">智能体从客户资料提炼检索词，查找会议和设备工艺证据，生成带引用的简报。</p>
@@ -1202,7 +1218,8 @@ onBeforeUnmount(() => {
     </div>
 
     <t-dialog v-model:visible="previewVisible" :header="chosenRow ? `${chosenRow.name} · ${chosenRow.sheet} · 第 ${chosenRow.row} 行` : '资料来源'"
-      width="min(960px, 92vw)" :footer="false" destroy-on-close>
+      width="min(960px, 92vw)" :footer="false" destroy-on-close
+      @opened="previewOpened = true" @before-close="previewOpened = false">
       <div v-if="previewVisible" class="preview">
         <DocumentPreview v-if="chosenRow" :key="chosenRow.id" :source-blob="chosenRow.blob"
           :file-type="chosenRow.type" :file-name="chosenRow.name" active source-mode fill-height :locate="rowLocate" />
@@ -1213,6 +1230,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.review-subnav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.review-subnav a { padding: 7px 12px; border-radius: 7px; color: var(--muted); font-weight: 650; text-decoration: none; }
+.review-subnav a[aria-current="page"], .review-subnav a:hover { color: var(--teal); background: var(--ucip-tint); }
 .record-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .muted { color: var(--muted); }
 .tabs, .topic-list { display: flex; gap: 8px; flex-wrap: wrap; margin: 22px 0; }

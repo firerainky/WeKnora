@@ -92,18 +92,16 @@ const statistics = computed(() => [
 
 const fileById = computed(() => new Map(snapshot.value?.files.map(file => [file.id, file])))
 const previewVisible = ref(false)
+const previewOpened = ref(false)
 const previewError = ref('')
 const previewRow = ref<{ file: ArchiveFile; blob: Blob; evidence: Extract<ResearchDashboardEvidence, { kind: 'row' }> }>()
 const previewReference = ref<ReferenceSourceTarget>()
 let previewVersion = 0
 const previewLocate = computed<SourceLocateRequest | undefined>(() => {
   const entry = previewRow.value?.evidence
-  if (!entry) return
-  const { sheet, row, company } = entry.source
-  return {
-    token: 1, quotes: [entry.quote],
-    locators: [{ type: 'sheet', mapping: 'exact', sheet, row_start: row, row_end: row, quote: company }],
-  }
+  if (!entry || !previewOpened.value) return
+  const { sheet, row } = entry.source
+  return { token: 1, quotes: [], locators: [], spreadsheetRow: { sheet, row } }
 })
 
 function errorMessage(cause: unknown, fallback: string) {
@@ -425,7 +423,8 @@ onBeforeUnmount(() => {
     </div>
 
     <t-dialog v-model:visible="previewVisible" :header="previewRow ? sourceLabel(previewRow.evidence) : '资料来源'"
-      width="min(960px, 92vw)" :footer="false" destroy-on-close>
+      width="min(960px, 92vw)" :footer="false" destroy-on-close
+      @opened="previewOpened = true" @before-close="previewOpened = false">
       <div v-if="previewVisible" class="preview">
         <DocumentPreview v-if="previewRow" :key="previewRow.evidence.id" :source-blob="previewRow.blob"
           :file-type="previewRow.file.type" :file-name="previewRow.file.name" active source-mode fill-height :locate="previewLocate" />

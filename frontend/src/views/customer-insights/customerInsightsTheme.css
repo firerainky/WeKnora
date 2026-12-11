@@ -27,14 +27,6 @@ html[theme-mode="dark"] .ucip-page { color-scheme: dark; }
   margin: 0 auto;
   padding: clamp(16px, 3vw, 42px);
 }
-.ucip-page .ucip-heading p {
-  margin: 0 0 3px;
-  color: var(--ucip-accent);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-}
 .ucip-page .ucip-heading h1 { margin: 0; font-size: clamp(23px, 3vw, 31px); line-height: 1.2; }
 .ucip-page .ucip-navigation {
   display: flex;

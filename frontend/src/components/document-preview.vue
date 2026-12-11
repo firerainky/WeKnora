@@ -826,9 +826,25 @@ function spreadsheetRowCells(row: Element): string[] {
   );
 }
 
+function spreadsheetTable(box: Element, sheet: string | undefined, singleCsv = false): Element | null {
+  const index = sheet ? excelSheetNames.indexOf(sheet) : singleCsv ? 0 : -1;
+  if (index < 0) return null;
+  return box.querySelector(`#user-content-sheet-${index}`) || box.querySelector(`#sheet-${index}`);
+}
+
 function locateExcel(request: SourceLocateRequest): SourceLocateResult {
   const box = previewContent.value;
   if (!box) return NOT_FOUND;
+  if (request.spreadsheetRow) {
+    const { sheet, row } = request.spreadsheetRow;
+    if (!sheet || !Number.isSafeInteger(row) || row < 1) return NOT_FOUND;
+    const table = spreadsheetTable(box, sheet);
+    const target = table && sheetRows(table).get(row);
+    if (!target) return NOT_FOUND;
+    commitMarks([], [target]);
+    reveal(box, target);
+    return { found: true, precise: false, granularity: 'block' };
+  }
   const locators = request.locators.filter((l) => l.type === 'sheet' && l.mapping === 'exact');
   const singleCsv = previewExt === 'csv' && excelSheetNames.length === 1;
   const targets: Element[] = [];
@@ -837,15 +853,7 @@ function locateExcel(request: SourceLocateRequest): SourceLocateResult {
   for (const loc of locators) {
     // CSV locators omit the sheet name. Only its single rendered sheet can
     // supply that identity; workbooks and explicit names still require a match.
-    const byName = loc.sheet ? excelSheetNames.indexOf(loc.sheet) : singleCsv ? 0 : -1;
-    if (byName < 0) {
-      missed = true;
-      continue;
-    }
-    const sheetIdx = byName;
-    const table =
-      box.querySelector(`#user-content-sheet-${sheetIdx}`) ||
-      box.querySelector(`#sheet-${sheetIdx}`);
+    const table = spreadsheetTable(box, loc.sheet, singleCsv);
     if (!table) {
       missed = true;
       continue;
@@ -858,7 +866,7 @@ function locateExcel(request: SourceLocateRequest): SourceLocateResult {
       )
       .map(([number, row]) => ({ number, cells: spreadsheetRowCells(row) }));
     const matched = matchSpreadsheetSourceRows(
-      { ...loc, sheet: excelSheetNames[sheetIdx] },
+      { ...loc, sheet: loc.sheet || excelSheetNames[0] },
       sourceRows,
       singleCsv,
       request.sourceMarkdown,

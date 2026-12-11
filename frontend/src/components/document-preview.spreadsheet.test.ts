@@ -163,6 +163,34 @@ test('partial Sheet1 citation reveals and highlights rows 1–19 as a source reg
   }
 })
 
+test('an archived row opens at its physical address even when the cell text differs from the citation label', () => {
+  const f = fixture([
+    { name: 'Other sheet', texts: ['Company display name', 'Other entry'] },
+    { name: 'Sales reports', texts: ['Header', 'Original company name'] },
+  ])
+  const result = f.locateExcel({
+    token: 1,
+    quotes: ['Company display name'],
+    locators: [],
+    spreadsheetRow: { sheet: 'Sales reports', row: 2 },
+  })
+  assert.equal(result.found, true)
+  assert.equal(result.granularity, 'block')
+  assert.equal(f.revealed[0], f.tables[1].rows[1])
+  assert.deepEqual(Array.from(f.marks[0]), [f.tables[1].rows[1]])
+  assert.equal(f.fallbacks.length, 0)
+})
+
+test('an unknown archived sheet or row leaves the preview unmarked without guessing from text', () => {
+  const f = fixture([{ name: 'Sales reports', texts: ['Company display name'] }])
+  for (const spreadsheetRow of [{ sheet: 'Missing sheet', row: 1 }, { sheet: 'Sales reports', row: 2 }]) {
+    const result = f.locateExcel({ token: 1, quotes: ['Company display name'], locators: [], spreadsheetRow })
+    assert.equal(result.found, false)
+  }
+  assert.equal(f.marks.length, 0)
+  assert.equal(f.fallbacks.length, 0)
+})
+
 const csvCells = [
   ['Date', 'Type', 'Amount'],
   ['Oct 31, 2026', 'Other fee', '-1.50'],

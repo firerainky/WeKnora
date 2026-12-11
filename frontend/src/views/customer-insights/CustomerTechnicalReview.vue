@@ -31,6 +31,7 @@ const emit = defineEmits<{
   customerSource: [row: SalesReport | SemiconLead, archiveSource?: ReviewArchiveSource]
   capabilitySource: [item: KnowledgeReferenceLike]
   workbookSource: [item: EtchingWorkbookSource]
+  processComparison: [demand: string]
 }>()
 
 const topics = computed(() => props.company ? reviewTopics(props.company) : [])
@@ -354,6 +355,7 @@ async function buildReview() {
       <p v-else-if="detail.status === 'pending'" class="muted">{{ shownOutcome ? '下方结果保存在此浏览器，等待写入历史。' : '需求已登记，结果尚未写入。' }}</p>
       <p v-else-if="detail.status === 'interrupted'" class="muted">本次初审在生成结果前中断。</p>
       <p v-else-if="!result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
+      <t-button v-if="demandText.trim()" variant="outline" @click="emit('processComparison', demandText)">用这条需求做工艺对照</t-button>
     </section>
     <section v-else class="review-card review-input">
       <form @submit.prevent="buildReview">
@@ -406,6 +408,8 @@ async function buildReview() {
         <t-button v-if="!company || selectedTopic" type="submit" theme="primary" :loading="!!status" :disabled="!ready || sourcesLoading || saving || detailLoading">
           {{ result || workbookCases.length ? '重新生成初审结果' : '生成初审结果' }}
         </t-button>
+        <t-button v-if="demandText.trim()" type="button" variant="outline"
+          @click="emit('processComparison', demandText)">用这条需求做工艺对照</t-button>
       </form>
       <p v-if="status" class="muted" role="status">{{ status }}</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>

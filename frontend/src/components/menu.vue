@@ -463,7 +463,7 @@ const isMenuItemActive = (itemPath: string): boolean => {
             return currentRoute === 'agentList';
         case 'customer-insights':
             return currentRoute === 'customerInsights' || currentRoute === 'customerInsightTechnicalReview' ||
-                currentRoute === 'customerResearchDashboard' ||
+                currentRoute === 'customerResearchDashboard' || currentRoute === 'etchingExperiments' ||
                 currentRoute === 'customerResearchDashboardDetail';
         case 'toolbox':
             return currentRoute === 'toolbox';

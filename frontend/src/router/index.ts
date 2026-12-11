@@ -121,6 +121,11 @@ const router = createRouter({
           component: () => import("../views/customer-insights/CustomerInsights.vue"),
         },
         {
+          path: "customer-insights/etching-experiments",
+          name: "etchingExperiments",
+          component: () => import("../views/customer-insights/EtchingExperiments.vue"),
+        },
+        {
           path: "customer-insights/research",
           alias: "customer-insights/research-v2",
           name: "customerResearchDashboard",

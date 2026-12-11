@@ -32,6 +32,8 @@ export type SourceLocator = {
 export type SourceLocateRequest = {
   /** Locators to reveal, most relevant first. */
   locators: SourceLocator[]
+  /** Physical row in a source workbook selected by the caller, e.g. an archived report row. */
+  spreadsheetRow?: { sheet: string; row: number }
   /** Text to find when no locator narrows it down (or to refine one). */
   quotes: string[]
   /** Changes on every request so re-clicking the same citation re-scrolls. */
