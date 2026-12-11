@@ -213,6 +213,25 @@ export function metricLabel(id: MetricId) {
   return definitions.find(metric => metric.id === id)!.label
 }
 
+export function comparisonRowGroups(
+  targets: ProcessComparisonResult['targets'],
+  { item, rows }: ProcessComparisonResult['cases'][number],
+) {
+  const requestedIds = new Set(targets.map(target => target.id))
+  const supplemental = item.measurements.flatMap(({ id, quote }, index): ComparisonRow[] => {
+    const shownInRequestedRows = targets.some((target, rowIndex) => rows[rowIndex]?.observed === quote
+      && ((target.id === 'filmThickness' && id === 'filmMeanThickness')
+        || (target.id === 'filmUniformity' && id === 'filmWiw')))
+    if (!quote.trim() || requestedIds.has(id) || shownInRequestedRows) return []
+    return [{ id: `supplemental:${index}`, label: metricLabel(id), target: '', observed: quote,
+      judgment: { label: '本次未要求', tone: 'neutral' } }]
+  })
+  return [
+    { key: 'requested', rows: targets.length ? rows : [] },
+    { key: 'supplemental', label: '补充实测', rows: supplemental },
+  ].filter(group => group.rows.length > 0)
+}
+
 export function evaluate(target: Measurement, actual: Measurement | undefined, conditions: boolean): Judgment {
   if (!actual) return { label: '缺实测', tone: 'neutral' }
   const definition = definitions.find(metric => metric.id === target.id)!

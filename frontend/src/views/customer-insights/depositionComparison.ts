@@ -27,11 +27,14 @@ export function depositionMaterials(demand: string) {
   return materials.map(([material]) => material).filter(material => material !== 'n-GaN' || !nTypeMismatch)
 }
 
-export function requestedProcess(demand: string): ProcessKind | 'mixed' {
-  const deposition = /成膜|沉积|溅射|蒸镀|\b(?:sputter\w*|deposition|PVD|CVD|PECVD|LPCVD|ALD)\b/i.test(demand)
+export function explicitProcess(demand: string): ProcessKind | 'mixed' | undefined {
+  const deposition = /成膜|(?<!再)沉积|溅射|蒸镀|\b(?:sputter\w*|(?<!re-)deposition|PVD|CVD|PECVD|LPCVD|ALD)\b/i.test(demand)
   const etching = /刻蚀|蚀刻|\betch\w*\b/i.test(demand)
-  return deposition ? etching ? 'mixed' : 'deposition'
-    : !etching && /膜厚|\bfilm thickness\b/i.test(demand) ? 'deposition' : 'etching'
+  return deposition ? etching ? 'mixed' : 'deposition' : etching ? 'etching' : undefined
+}
+
+export function requestedProcess(demand: string): ProcessKind | 'mixed' {
+  return explicitProcess(demand) ?? (/膜厚|\bfilm thickness\b/i.test(demand) ? 'deposition' : 'etching')
 }
 
 const methods = [

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { depositionReports, readTiNDepositionSamples } from '../../../server/depositionEvidence'
 import { compareDepositionDemand, requestedProcess, type DepositionCase } from './depositionComparison'
+import { comparisonRowGroups } from './processComparison'
 
 const samples: DepositionCase[] = depositionReports.flatMap(report => report.samples.map(sample => ({
   ...sample, pictures: [], historicalRequirements: '',
@@ -32,6 +33,16 @@ test('flags incompatible dimensions, methods and measurement statistics', () => 
   assert.ok(gan.cases[0].contextIssue)
   assert.match(gan.cases[0].rows[1].judgment.detail!, /数值满足/)
   assert.equal(compareDepositionDemand(samples, 'OTS 膜厚 20–30 nm').cases[0].rows[0].judgment.label, '口径待确认')
+})
+
+test('shows supplemental deposition metrics without repeating a measurement already used for a related target', () => {
+  const { cases, targets } = compareDepositionDemand(samples, 'OTS 成膜，膜厚 20–30 nm')
+  const [requested, supplemental] = comparisonRowGroups(targets, cases[0])
+  assert.equal(requested.rows[0].judgment.label, '口径待确认')
+  assert.match(requested.rows[0].observed, /^23\.8 nm/)
+  assert.deepEqual(supplemental.rows.map(row => [row.label, row.observed, row.judgment.label]), [
+    ['片内膜厚均匀度（WIW）', '2.3%（1σ）', '本次未要求'],
+  ])
 })
 
 test('extracts chamber results from verified report blocks and converts angstroms per minute', () => {

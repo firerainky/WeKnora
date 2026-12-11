@@ -15,7 +15,7 @@ import CustomerDemandTable from './CustomerDemandTable.vue'
 import CustomerTechnicalReview from './CustomerTechnicalReview.vue'
 import ProcessComparison from './ProcessComparison.vue'
 import { countReviewableDemands } from './customerTechnicalReview'
-import { etchingWorkbookName, isEtchingWorkbook, type EtchingWorkbookSource } from './etchingWorkbookReview'
+import { etchingWorkbookName, type EtchingWorkbookSource } from './etchingWorkbookReview'
 import DemandTrendsPanel from './DemandTrendsPanel.vue'
 import { prepareBrief, prepareResearchBrief, useBriefGeneration, useReasoningCustomerBrief, type Brief, type ResearchBriefReference, type Evidence, type EvidenceKind } from './customerBrief'
 import { normalizeCompany, readSemiconLeads, type SemiconLead } from './semiconLeads'
@@ -98,13 +98,7 @@ let briefRequest: AbortController | undefined
 
 const isReviewPage = computed(() => route.name === 'customerInsightTechnicalReview')
 const isProcessComparison = computed(() => isReviewPage.value && route.query.review === 'process')
-const comparisonDemand = ref('')
-function openProcessComparison(demand: string) {
-  comparisonDemand.value = demand
-  void router.push({ name: 'customerInsightTechnicalReview', query: { ...route.query, review: 'process' } })
-}
 const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
-watch(selectedCompanyKey, () => { comparisonDemand.value = '' })
 const isManualReview = computed(() => isReviewPage.value && !selectedCompanyKey.value)
 const activeTab = computed(() => {
   const tab = route.query.tab
@@ -420,23 +414,8 @@ function retrieveTechnicalEvidence(query: string) {
   return Promise.all([searchEvidence('meetings', query), searchEvidence('capabilities', query)])
 }
 
-async function searchReviewCapabilities(query: string): Promise<Evidence> {
-  const evidence = await searchEvidence('capabilities', query)
-  const kb = sources.value.capabilities
-  if (!kb || !/(?:刻蚀|蚀刻|エッチング|\betch(?:ing)?\b)/i.test(query) || evidence.items.some(isEtchingWorkbook)) return evidence
-  try {
-    const response = await listKnowledgeFiles(kb, { page: 1, page_size: 10, keyword: etchingWorkbookName })
-    const files: SourceFile[] = Array.isArray(response.data) ? response.data : []
-    const matching = files.filter(file =>
-      file.file_name === etchingWorkbookName && file.parse_status === 'completed' && file.enable_status === 'enabled')
-    if (matching.length !== 1) return evidence
-    const [file] = matching
-    return { ...evidence, available: true, message: '', items: [...evidence.items, {
-      knowledge_id: file.id, knowledge_base_id: kb, knowledge_filename: file.file_name,
-    }] }
-  } catch {
-    return evidence
-  }
+function searchReviewCapabilities(query: string) {
+  return searchEvidence('capabilities', query)
 }
 
 function resetAnalysis() {
@@ -717,7 +696,6 @@ const evidenceLabels: Record<EvidenceKind, string> = {
 
 watch([() => auth.effectiveTenantId, () => auth.currentUserId], () => {
   resetAnalysis()
-  comparisonDemand.value = ''
   previewVersion++
   previewVisible.value = false
   archive.value = { snapshot: null, job: null }
@@ -804,13 +782,12 @@ onBeforeUnmount(() => {
           <a :href="href" :aria-current="isProcessComparison ? 'page' : undefined" @click="navigate">工艺对照</a>
         </RouterLink>
       </nav>
-      <ProcessComparison v-if="isProcessComparison" :key="`process:${auth.effectiveTenantId}:${auth.currentUserId}:${selectedCompanyKey}`"
-        :initial-demand="comparisonDemand" />
+      <ProcessComparison v-if="isProcessComparison" :key="`process:${auth.effectiveTenantId}:${auth.currentUserId}:${selectedCompanyKey}`" />
       <template v-else-if="isManualReview">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
           :search-capabilities="searchReviewCapabilities" :sources-loading="isLoading"
-          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @process-comparison="openProcessComparison" />
+          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
       </template>
 
       <template v-else-if="activeTab === 'trends'">
@@ -1109,7 +1086,7 @@ onBeforeUnmount(() => {
           <CustomerTechnicalReview v-else-if="customerTab === 'review'"
             :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
             :company="selectedCompany" :snapshot-id="archive.snapshot?.id" :search-capabilities="searchReviewCapabilities"
-            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @process-comparison="openProcessComparison" />
+            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
           <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>
             <p v-if="!brief" class="muted">智能体从客户资料提炼检索词，查找会议和设备工艺证据，生成带引用的简报。</p>

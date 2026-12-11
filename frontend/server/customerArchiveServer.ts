@@ -17,6 +17,7 @@ import type { ReviewHistoryInput, ReviewHistoryOutcome } from '../src/views/cust
 import { compareEtchingDemand, etchingEvidenceFilename, readEtchingCaseDocument, type ProcessComparisonResult } from '../src/views/customer-insights/processComparison'
 import { compareDepositionDemand, depositionMaterials, requestedProcess, type DepositionCase } from '../src/views/customer-insights/depositionComparison'
 import { depositionJournalLibrary, depositionReports, readTiNDepositionSamples, tinReport } from './depositionEvidence'
+import { reviewProcessDemands, type ReviewHistoricalEntry, type ReviewHistoricalMeasurements } from '../src/views/customer-insights/reviewHistoricalMeasurements'
 import { etchingWorkbookName } from '../src/views/customer-insights/etchingWorkbookReview'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
@@ -78,6 +79,12 @@ CREATE TABLE IF NOT EXISTS customer_process_comparisons (
   PRIMARY KEY (scope, id)
 );
 CREATE INDEX IF NOT EXISTS customer_process_comparisons_history ON customer_process_comparisons (scope, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS customer_review_historical_measurements (
+  scope text NOT NULL, review_id uuid NOT NULL, segment integer NOT NULL,
+  library_id text NOT NULL, knowledge_id text NOT NULL, result jsonb NOT NULL,
+  PRIMARY KEY (scope, review_id, segment),
+  FOREIGN KEY (scope, review_id) REFERENCES customer_technical_reviews (scope, id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS customer_trend_model_results (
   scope text NOT NULL, input_version text NOT NULL, result jsonb NOT NULL, PRIMARY KEY (scope, input_version)
 );
@@ -769,11 +776,7 @@ async function readSavedProcessComparison(principal: Principal, id: string) {
   const { rows } = await pool.query(`SELECT ${processComparisonDetail} FROM customer_process_comparisons
     WHERE scope=$1 AND id=$2 AND library_id=ANY($3::text[])`, [principal.scope, id, principal.libraries.map(library => library.id)])
   const saved = rows[0]
-  if (saved?.result.process === 'deposition' && saved.result.cases.some(({ item }: { item: DepositionCase }) => item.material === 'TiN')) {
-    const source = await lookupComparisonReport(principal, saved.libraryId, tinReport)
-    if (source?.id !== saved.knowledgeId) return
-  }
-  return saved
+  if (saved && await canReadComparison(principal, saved)) return saved
 }
 
 async function comparisonFiles(principal: Principal, libraryId: string, filename: string) {
@@ -790,6 +793,13 @@ async function lookupComparisonReport(principal: Principal, libraryId: string, r
 }
 
 type LoadedComparison = { result: ProcessComparisonResult; libraryId: string; knowledgeId: string }
+
+async function canReadComparison(principal: Principal, comparison: LoadedComparison) {
+  if (!principal.libraries.some(library => library.id === comparison.libraryId)) return false
+  if (comparison.result.process !== 'deposition' || !comparison.result.cases.some(({ item }) => item.material === 'TiN')) return true
+  const source = await lookupComparisonReport(principal, comparison.libraryId, tinReport)
+  return source?.id === comparison.knowledgeId
+}
 
 async function etchingComparison(principal: Principal, demand: string): Promise<LoadedComparison> {
   const libraryId = selectLibrary(principal.libraries, sourceNames.capabilities)
@@ -843,6 +853,50 @@ async function depositionComparison(principal: Principal, demand: string): Promi
   }
   const result = compareDepositionDemand(cases, demand, sourceUnavailable)
   return { result, libraryId, knowledgeId: result.cases[0]?.item.source?.knowledgeId ?? '' }
+}
+
+async function readReviewHistoricalMeasurements(principal: Principal, id: string): Promise<ReviewHistoricalMeasurements> {
+  const { scope } = principal
+  const { rows: [review] } = await pool.query(`SELECT input->>'kind' AS kind, input->>'demand' AS demand
+    FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
+  if (!review) throw new RequestError(404, '未找到初审记录')
+  if (review.kind === 'archive') requireArchiveLibraries(principal.libraries)
+  const { groups, ambiguous } = reviewProcessDemands(review.demand)
+  if (!groups.length) return { entries: [], ambiguous }
+  const { rows } = await pool.query<LoadedComparison & { segment: number }>(`SELECT segment,
+    library_id AS "libraryId", knowledge_id AS "knowledgeId", result
+    FROM customer_review_historical_measurements WHERE scope=$1 AND review_id=$2`, [scope, id])
+  const snapshots = new Map(rows.map(row => [row.segment, row]))
+  const entries: ReviewHistoricalEntry[] = []
+  for (const [segment, { process, demand }] of groups.entries()) {
+    try {
+      let comparison = snapshots.get(segment)
+      if (!comparison) {
+        const loaded = await (process === 'deposition' ? depositionComparison : etchingComparison)(principal, demand)
+        if (!loaded.result.cases.length) {
+          entries.push({ process, ...loaded })
+          continue
+        }
+        const { rows: [saved] } = await pool.query<LoadedComparison & { segment: number }>(`INSERT INTO customer_review_historical_measurements
+          (scope, review_id, segment, library_id, knowledge_id, result) VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (scope, review_id, segment) DO UPDATE SET segment=EXCLUDED.segment
+          RETURNING segment, library_id AS "libraryId", knowledge_id AS "knowledgeId", result`,
+        [scope, id, segment, loaded.libraryId, loaded.knowledgeId, loaded.result])
+        comparison = saved
+      }
+      if (!await canReadComparison(principal, comparison)) {
+        entries.push({ process, error: '当前账号无法访问本次对照使用的实测资料。' })
+      } else {
+        const { libraryId, knowledgeId, result } = comparison
+        entries.push({ process, libraryId, knowledgeId, result })
+      }
+    } catch (error) {
+      const message = error instanceof RequestError ? error.message : '暂时无法读取历史实测，请重试。'
+      if (!(error instanceof RequestError)) console.error('读取初审历史实测失败', error)
+      entries.push({ process, error: message })
+    }
+  }
+  return { entries, ambiguous }
 }
 
 async function createSavedProcessComparison(principal: Principal, input: unknown) {
@@ -905,9 +959,13 @@ createServer(async (req, res) => {
     if (!url.pathname.startsWith(archivePath)) return json(res, 404, '接口不存在')
     const route = url.pathname.slice(archivePath.length)
     const principal = await authorize(req)
-    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+)(\/workbook)?)?$/.exec(route)
+    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+)(\/workbook|\/historical-measurements)?)?$/.exec(route)
     if (reviewRoute && (!reviewRoute[1] || reviewID.test(reviewRoute[1]))) {
       if (!reviewRoute[2]) return await technicalReviewHistory(req, res, principal, url, reviewRoute[1])
+      if (reviewRoute[2] === '/historical-measurements') {
+        if (req.method === 'POST') return json(res, 200, await readReviewHistoricalMeasurements(principal, reviewRoute[1]))
+        return json(res, 405, '不支持此操作')
+      }
       if (req.method === 'GET' || req.method === 'POST') return await technicalReviewWorkbook(req, res, principal, reviewRoute[1])
       return json(res, 405, '不支持此操作')
     }

@@ -2,6 +2,7 @@ import { get, getDown, post } from '@/utils/request'
 import { archivePath, type ArchiveSnapshot } from './customerArchive'
 import type { ReviewReference, ReviewRequest, TechnicalReview } from './customerTechnicalReview'
 import type { EtchingWorkbookCase } from './etchingWorkbookReview'
+import type { ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
 
 type ReviewSubject = {
   company: string
@@ -59,8 +60,10 @@ export async function readTechnicalReview(id: string) {
   return (await get<{ data: ReviewHistoryRecord }>(`${path}/${id}`)).data
 }
 
-export function captureTechnicalReviewWorkbook(id: string, knowledgeId: string, signal: AbortSignal) {
-  return post<Blob>(`${path}/${id}/workbook`, { knowledgeId }, { responseType: 'blob', timeout: 75_000, signal })
+export async function loadTechnicalReviewMeasurements(id: string, signal: AbortSignal) {
+  return (await post<{ data: ReviewHistoricalMeasurements }>(
+    `${path}/${id}/historical-measurements`, {}, { timeout: 75_000, signal },
+  )).data
 }
 
 export function readTechnicalReviewWorkbook(id: string) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compareEtchingDemand, readEtchingCaseDocument } from './processComparison'
+import { compareEtchingDemand, comparisonRowGroups, readEtchingCaseDocument } from './processComparison'
 
 const records = readEtchingCaseDocument([
   '# 刻蚀数据',
@@ -63,5 +63,18 @@ test('shows available measured metrics for a material-only query', () => {
   const result = compareEtchingDemand(records, '磷化铟')
   assert.equal(result.cases[0].item.material, 'InP')
   assert.deepEqual(result.cases[0].rows.map(row => row.judgment.label), ['待补充目标', '待补充目标'])
+  assert.deepEqual(comparisonRowGroups(result.targets, result.cases[0]).map(group => [
+    group.key, ...group.rows.map(row => row.judgment.label),
+  ]), [['supplemental', '本次未要求', '本次未要求']])
   assert.throws(() => readEtchingCaseDocument('## unrelated'), /未找到可读取/)
+})
+
+test('shows requested etch metrics first and only available unrequested measurements below', () => {
+  const { cases, targets } = compareEtchingDemand(records, 'PZT 刻蚀，刻蚀深度 ≥100 nm；刻蚀速率 >70 nm/min')
+  const [requested, supplemental] = comparisonRowGroups(targets, cases[0])
+  assert.deepEqual(requested.rows.map(row => row.judgment.label), ['缺实测', '数值满足'])
+  assert.deepEqual(supplemental.rows.map(row => [row.label, row.target, row.judgment.label]), [
+    ['选择比', '', '本次未要求'], ['片内均匀性（WIW）', '', '本次未要求'],
+  ])
+  assert.match(supplemental.rows[0].observed, /0\.46/)
 })

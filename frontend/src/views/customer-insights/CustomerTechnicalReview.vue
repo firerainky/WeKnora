@@ -6,14 +6,16 @@ import type { ArchivedCompany } from './customerArchive'
 import type { Evidence } from './customerBrief'
 import { visibleDemandConditions } from './customerDemands'
 import EtchingWorkbookReview from './EtchingWorkbookReview.vue'
-import { isEtchingWorkbook, readEtchingWorkbookReview, type EtchingWorkbookCase, type EtchingWorkbookSource } from './etchingWorkbookReview'
+import ProcessComparisonResults from './ProcessComparisonResults.vue'
+import type { EtchingWorkbookCase, EtchingWorkbookSource } from './etchingWorkbookReview'
+import { hasHistoricalMeasurement, type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
 import {
   prepareReview, reviewBlocker, reviewContextFields, reviewContextIssue, reviewDemandText, reviewJudgment, reviewSearchQuery, reviewSourceExcerpt, reviewTopics,
   type ManualRequirement, type ReviewReference, type TechnicalReview,
 } from './customerTechnicalReview'
 import { useTechnicalReview } from './customerTechnicalReviewGenerator'
 import {
-  captureTechnicalReviewWorkbook, finishTechnicalReview, listTechnicalReviews, readTechnicalReview, readTechnicalReviewWorkbook,
+  finishTechnicalReview, listTechnicalReviews, loadTechnicalReviewMeasurements, readTechnicalReview, readTechnicalReviewWorkbook,
   reviewHistoryLabels, startTechnicalReview,
   type ReviewArchiveSource, type ReviewHistoryInput, type ReviewHistoryOutcome, type ReviewHistoryRecord, type ReviewHistorySummary,
 } from './technicalReviewHistory'
@@ -31,7 +33,6 @@ const emit = defineEmits<{
   customerSource: [row: SalesReport | SemiconLead, archiveSource?: ReviewArchiveSource]
   capabilitySource: [item: KnowledgeReferenceLike]
   workbookSource: [item: EtchingWorkbookSource]
-  processComparison: [demand: string]
 }>()
 
 const topics = computed(() => props.company ? reviewTopics(props.company) : [])
@@ -60,7 +61,9 @@ const blocker = computed(() => {
 const ready = computed(() => !!reviewInput.value && !blocker.value && (!!props.company || !!manualText.value.trim()))
 const latest = ref<ReviewHistoryOutcome>()
 const latestId = ref('')
-const workbookBlob = ref<Blob>()
+const historical = ref<ReviewHistoricalMeasurements>()
+const historicalLoading = ref(false)
+const historicalError = ref('')
 const status = ref('')
 const error = ref('')
 const history = ref<ReviewHistorySummary[]>([])
@@ -79,6 +82,7 @@ const auth = useAuthStore()
 const activeOwner = computed(() => JSON.stringify([auth.effectiveTenantId, auth.currentUserId]))
 const owner = activeOwner.value
 let request: AbortController | undefined
+let historicalRequest: AbortController | undefined
 let historyVersion = 0
 let disposed = false
 
@@ -98,8 +102,10 @@ const workbookCases = computed(() => {
   const outcome = shownOutcome.value
   return outcome?.status === 'completed' || outcome?.status === 'partial' ? outcome.workbook ?? [] : []
 })
-const workbookSourceAvailable = computed(() => detail.value ? detail.value.workbookSaved : !!latestId.value)
+const workbookSourceAvailable = computed(() => !!detail.value?.workbookSaved)
 const demandText = computed(() => detail.value?.demand ?? (reviewInput.value ? reviewDemandText(reviewInput.value) : ''))
+const historicalReviewId = computed(() => shownOutcome.value && shownOutcome.value.status !== 'interrupted'
+  ? (detail.value?.id || latestId.value) : '')
 
 const manualSource = computed(() => references.value.find(reference => reference.kind === 'manual'))
 const retrievedSources = computed(() => references.value.flatMap((reference, index) =>
@@ -107,8 +113,13 @@ const retrievedSources = computed(() => references.value.flatMap((reference, ind
 ))
 const isHypothetical = computed(() => (detail.value?.kind ?? manualKind.value) === 'hypothetical' && (!!detail.value || !props.company))
 const rows = computed(() => result.value?.requirements.map(requirement =>
-  ({ ...requirement, judgment: reviewJudgment(requirement), contextIssue: reviewContextIssue(requirement) })) ?? [])
-const citedRowCount = computed(() => rows.value.filter(row => row.evidence).length)
+  ({
+    ...requirement,
+    inHistorical: hasHistoricalMeasurement(historical.value?.entries ?? [], requirement),
+    judgment: reviewJudgment(requirement),
+    contextIssue: reviewContextIssue(requirement),
+  })) ?? [])
+const citedRowCount = computed(() => rows.value.filter(row => row.evidence || row.inHistorical).length)
 const firstUnverifiedSource = computed(() => rows.value.find(row => row.related_source_id)?.related_source_id)
 
 function sharedContext(contexts: (NonNullable<TechnicalReview['requirements'][number]['context']> | null | undefined)[]) {
@@ -119,7 +130,7 @@ function sharedContext(contexts: (NonNullable<TechnicalReview['requirements'][nu
 }
 
 const sharedDemandContext = computed(() => sharedContext(rows.value.map(row => row.context)))
-const sharedEvidenceContext = computed(() => sharedContext(rows.value.flatMap(row => row.evidence ? [row.evidence.context] : [])))
+const sharedEvidenceContext = computed(() => sharedContext(rows.value.flatMap(row => !row.inHistorical && row.evidence ? [row.evidence.context] : [])))
 type RowScope = TechnicalReview['requirements'][number]['context']
 function rowContext(context: RowScope, shared: ReturnType<typeof sharedContext>) {
   return reviewContextFields.filter(field => field.key !== 'metric' && context?.[field.key] &&
@@ -148,7 +159,7 @@ async function openWorkbookRecord(record: EtchingWorkbookCase) {
   if (!id || !workbookSourceAvailable.value) return
   previewError.value = ''
   try {
-    const blob = (!detail.value && workbookBlob.value) || await readTechnicalReviewWorkbook(id)
+    const blob = await readTechnicalReviewWorkbook(id)
     if (disposed || outcome !== shownOutcome.value) return
     const { sheet, row, material } = record
     emit('workbookSource', { blob, sheet, row, material })
@@ -161,12 +172,12 @@ function clearResult() {
   request?.abort()
   latest.value = undefined
   latestId.value = ''
-  workbookBlob.value = undefined
   error.value = ''
   previewError.value = ''
 }
 
 watch([() => selectedTopic.value?.key, manualKind, manualCompany, manualText], clearResult)
+watch(historicalReviewId, id => { void loadHistorical(id) }, { flush: 'sync' })
 onMounted(() => {
   void loadHistory()
   void restorePendingOutcomes()
@@ -174,7 +185,26 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   request?.abort()
+  historicalRequest?.abort()
 })
+
+async function loadHistorical(id = historicalReviewId.value) {
+  historicalRequest?.abort()
+  historical.value = undefined
+  historicalError.value = ''
+  historicalLoading.value = !!id
+  if (!id) return
+  const controller = new AbortController()
+  historicalRequest = controller
+  try {
+    const response = await loadTechnicalReviewMeasurements(id, controller.signal)
+    if (!controller.signal.aborted) historical.value = response
+  } catch (failure) {
+    if (!controller.signal.aborted) historicalError.value = reviewError(failure, '读取历史实测失败，请重试。')
+  } finally {
+    if (!controller.signal.aborted) historicalLoading.value = false
+  }
+}
 
 async function loadHistory(more = false) {
   const version = ++historyVersion
@@ -277,7 +307,6 @@ async function buildReview() {
   const demand = reviewDemandText(input)
   let saved: ReviewHistorySummary | undefined
   let outcome: ReviewHistoryOutcome = { status: 'interrupted' }
-  let verified: EtchingWorkbookCase[] = []
   try {
     let registration: ReviewHistoryInput
     if ('records' in input) {
@@ -294,35 +323,16 @@ async function buildReview() {
     status.value = '正在检索设备工艺能力库…'
     const capabilities = await props.searchCapabilities(reviewSearchQuery(input))
     if (controller.signal.aborted) return
-    if (!capabilities.available) throw new Error(capabilities.message || '设备工艺能力库暂不可用。')
-    let notice = capabilities.message
-    const workbook = capabilities.items.find(isEtchingWorkbook)
-    if (workbook?.knowledge_id && /刻蚀|蚀刻|エッチング|\betch(?:ing)?\b/i.test(demand)) {
-      status.value = '正在定位《刻蚀数据.xlsx》对应的原表行…'
-      try {
-        const blob = await captureTechnicalReviewWorkbook(id, workbook.knowledge_id, controller.signal)
-        verified = readEtchingWorkbookReview(await blob.arrayBuffer(), workbook, demand)
-        if (controller.signal.aborted) return
-        if (verified.length) workbookBlob.value = blob
-      } catch {
-        if (controller.signal.aborted) return
-        notice = '暂时无法读取《刻蚀数据.xlsx》原表，以下按可用知识库片段核对。'
-      }
-    }
     const prepared = prepareReview(input, capabilities.items)
     status.value = '正在核对需求和技术证据…'
     const reviewed = await generateReview(prepared.request, controller.signal)
     if (controller.signal.aborted) return
-    outcome = { status: reviewed.partial_response ? 'partial' : 'completed', review: reviewed, references: prepared.references, notice,
-      ...(verified.length ? { workbook: verified } : {}) }
+    outcome = { status: reviewed.partial_response ? 'partial' : 'completed', review: reviewed, references: prepared.references, notice: capabilities.message }
   } catch (failure) {
     if (controller.signal.aborted) return
     const message = reviewError(failure, saved ? '技术初审生成失败，请重试。' : '未能登记初审需求，请重试。')
-    if (verified.length) outcome = { status: 'partial', workbook: verified, notice: `已保留刻蚀原表核对，逐项分析未完成。${message}`.slice(0, 1000) }
-    else {
-      error.value = message
-      outcome = { status: 'failed', error: message }
-    }
+    error.value = message
+    outcome = { status: 'failed', error: message }
   } finally {
     if (saved) {
       if (!controller.signal.aborted) status.value = '正在保存初审记录…'
@@ -355,7 +365,6 @@ async function buildReview() {
       <p v-else-if="detail.status === 'pending'" class="muted">{{ shownOutcome ? '下方结果保存在此浏览器，等待写入历史。' : '需求已登记，结果尚未写入。' }}</p>
       <p v-else-if="detail.status === 'interrupted'" class="muted">本次初审在生成结果前中断。</p>
       <p v-else-if="!result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
-      <t-button v-if="demandText.trim()" variant="outline" @click="emit('processComparison', demandText)">用这条需求做工艺对照</t-button>
     </section>
     <section v-else class="review-card review-input">
       <form @submit.prevent="buildReview">
@@ -408,8 +417,6 @@ async function buildReview() {
         <t-button v-if="!company || selectedTopic" type="submit" theme="primary" :loading="!!status" :disabled="!ready || sourcesLoading || saving || detailLoading">
           {{ result || workbookCases.length ? '重新生成初审结果' : '生成初审结果' }}
         </t-button>
-        <t-button v-if="demandText.trim()" type="button" variant="outline"
-          @click="emit('processComparison', demandText)">用这条需求做工艺对照</t-button>
       </form>
       <p v-if="status" class="muted" role="status">{{ status }}</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -438,7 +445,7 @@ async function buildReview() {
         <p v-if="searchNotice" class="muted">{{ searchNotice }}</p>
         <p v-if="!rows.length" class="muted">现有输入中没有可明确提取的要求，请核对下方问题。</p>
         <template v-else>
-          <p class="muted">已提取 {{ rows.length }} 项需求，{{ citedRowCount }} 项有可核对的引文。<span v-if="workbookCases.length">刻蚀原表实测见下方。</span></p>
+          <p class="muted">已提取 {{ rows.length }} 项需求，{{ citedRowCount }} 项有可核对的证据。</p>
           <p v-if="sharedDemandContext.length" class="review-context-note">
             <strong>客户共用条件</strong> {{ sharedDemandContext.map(field => `${field.label} ${field.value}`).join(' · ') }}
           </p>
@@ -461,7 +468,8 @@ async function buildReview() {
                   <span v-if="manualSource" class="muted">手动输入原文</span>
                   <button v-else type="button" class="source-link" @click="openSource(row.source_id)">{{ referenceName(row.source_id) }}</button>
                 </th>
-                <td v-if="row.evidence">
+                <td v-if="row.inHistorical" class="muted">同项数据见下方「历史实测」。</td>
+                <td v-else-if="row.evidence">
                   <strong>{{ row.evidence.model }}</strong>
                   <p v-if="rowContext(row.evidence.context, sharedEvidenceContext)" class="review-context-note">{{ rowContext(row.evidence.context, sharedEvidenceContext) }}</p>
                   <p class="quote">{{ row.evidence.quote }}</p>
@@ -477,7 +485,8 @@ async function buildReview() {
                 <td v-else class="muted">
                   {{ retrievedSources.length ? '已检索到资料，本项暂无可核对的直接证据。' : '本次检索未找到可展示的资料。' }}
                 </td>
-                <td>
+                <td v-if="row.inHistorical"><a class="source-link" href="#review-historical-measurements">查看实测对照</a></td>
+                <td v-else>
                   <strong>{{ row.judgment === '缺资料' ? '本次未找到直接证据' : row.judgment }}</strong>
                   <p v-if="row.contextIssue" class="muted">{{ row.contextIssue }}。</p>
                   <template v-if="row.evidence?.comparison && row.judgment !== '待验证'">
@@ -492,8 +501,30 @@ async function buildReview() {
         </template>
       </section>
     </template>
-    <EtchingWorkbookReview v-if="workbookCases.length" :cases="workbookCases" :demand="demandText"
-      :source-available="workbookSourceAvailable" :hypothetical="isHypothetical" @source="openWorkbookRecord" />
+    <section v-if="historicalReviewId" id="review-historical-measurements" class="review-card"
+      aria-labelledby="review-historical-heading" :aria-busy="historicalLoading">
+      <h2 id="review-historical-heading">历史实测</h2>
+      <p v-if="isHypothetical" class="source-meta">本次要求来自设想需求。</p>
+      <p v-if="historicalLoading" class="muted" role="status">正在用本次需求查找相近的刻蚀与成膜案例…</p>
+      <p v-if="historicalError" class="error" role="alert">{{ historicalError }}</p>
+      <template v-if="historical">
+        <p v-if="historical.ambiguous" class="muted">
+          有些要求同时提到刻蚀和成膜，暂无法确定指标归属。可以分行写出各工序的材料和指标后重新初审。
+        </p>
+        <p v-else-if="!historical.entries.length" class="muted">本次需求未识别到可自动对照的刻蚀或成膜指标。</p>
+        <div v-for="(entry, index) in historical.entries" :key="index" class="historical-entry">
+          <ProcessComparisonResults v-if="entry.result" :result="entry.result" :source="entry" :process="entry.process" />
+          <p v-else class="error" role="status">{{ entry.process === 'deposition' ? '成膜' : '刻蚀' }} · {{ entry.error }}</p>
+        </div>
+      </template>
+      <t-button v-if="historicalError || historical?.entries.some(entry => entry.error)" variant="outline"
+        :loading="historicalLoading" @click="loadHistorical()">重试读取实测</t-button>
+      <details v-if="workbookCases.length" class="review-original">
+        <summary>查看当时保存的刻蚀工作簿实测</summary>
+        <EtchingWorkbookReview :cases="workbookCases" :demand="demandText" :source-available="workbookSourceAvailable"
+          :hypothetical="isHypothetical" @source="openWorkbookRecord" />
+      </details>
+    </section>
     <template v-if="result">
       <section v-if="result.questions.length" class="review-card">
         <h2>待确认问题</h2>
@@ -540,6 +571,7 @@ async function buildReview() {
 .review-page, form { display: grid; gap: 14px; }
 form > button { justify-self: start; }
 .review-card { min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); overflow-wrap: anywhere; }
+.historical-entry { margin: 12px 0; }
 .review-input { border-top: 3px solid var(--teal); }
 .review-controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
 label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
