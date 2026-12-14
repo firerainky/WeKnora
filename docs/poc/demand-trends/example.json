@@ -1,0 +1,12 @@
+{
+  "version":"0.1",
+  "rows":[
+    {"id":"S1","route":"技术","previous":null,"items":[
+      {"title":"石英刻蚀深度验证","technical":"T3","business":"B0","validation":"未见","state":"未明","relation":"独立","prior":null,"evidence":["石英刻蚀深度需要 80 nm"]}
+    ]},
+    {"id":"S2","route":"进展","previous":"S1","items":[
+      {"title":"石英刻蚀深度验证","technical":"T3","business":"B2","validation":"进行中","state":"正常","relation":"延续","prior":"S1","evidence":["同一批石英 80 nm 刻蚀正在打样","设备预算申请中"]}
+    ]},
+    {"id":"S3","route":"重复","previous":"S2","items":[]}
+  ]
+}

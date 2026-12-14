@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "需求事件提取 v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "rows"],
+  "properties": {
+    "version": {"const": "0.1"},
+    "rows": {"type":"array","minItems":1,"items":{"$ref":"#/$defs/row"}}
+  },
+  "$defs": {
+    "row": {
+      "type":"object","additionalProperties":false,
+      "required":["id","route","previous","items"],
+      "properties":{
+        "id":{"type":"string","minLength":1},
+        "route":{"enum":["观察","分流","待核","技术","选型","项目","进展","重复"]},
+        "previous":{"type":["string","null"]},
+        "items":{"type":"array","items":{"$ref":"#/$defs/item"}}
+      },
+      "if":{"properties":{"route":{"const":"重复"}}},
+      "then":{"properties":{"previous":{"type":"string","minLength":1},"items":{"maxItems":0}}},
+      "else":{"properties":{"items":{"minItems":1}}}
+    },
+    "item": {
+      "type":"object","additionalProperties":false,
+      "required":["title","technical","business","validation","state","relation","prior","evidence"],
+      "properties":{
+        "title":{"type":"string","minLength":1,"maxLength":80},
+        "technical":{"enum":["T0","T1","T2","T3"]},
+        "business":{"enum":["B0","B1","B2","B3","B4",null]},
+        "validation":{"enum":["未见","计划","进行中","满足","部分满足","未满足","结果待核"]},
+        "state":{"enum":["未明","正常","延期","暂停","取消","成交","失单","存量"]},
+        "relation":{"enum":["独立","延续","待核"]},
+        "prior":{"type":["string","null"]},
+        "evidence":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","minLength":1,"maxLength":220}}
+      },
+      "if":{"properties":{"relation":{"const":"独立"}}},
+      "then":{"properties":{"prior":{"type":"null"}}},
+      "else":{"properties":{"prior":{"type":"string","minLength":1}}}
+    }
+  }
+}
