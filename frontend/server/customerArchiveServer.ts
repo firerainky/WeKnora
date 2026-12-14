@@ -24,7 +24,8 @@ import { findEtchingFollowUp, type EtchingSourceChunk } from './etchingFollowUp'
 import { etchingWorkbookName } from '../src/views/customer-insights/etchingWorkbookReview'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
-import { reviewAgentName, reviewPrompt, reviewContract, reviewInstructions, parseAgentReview } from './technicalReviewAgent'
+import { screenDemand, screeningAgent, screeningPrompt } from './reviewScreening'
+import { reviewAgentName, reviewPrompt, reviewContract, reviewInstructions, parseAgentReview, splitSearchHit } from './technicalReviewAgent'
 import type { AgentResult } from '../src/views/customer-insights/agentReview'
 
 const { Pool } = pg
@@ -177,8 +178,12 @@ async function loadWorkbook(principal: Principal, file: KnowledgeFile) {
   return { metadata, bytes: Uint8Array.from(bytes).buffer }
 }
 
-async function createProfileSession(principal: Principal, title = agentName, name = agentName) {
+const quickAgentSetup = new Map<string, Promise<string>>()
+
+async function ensureQuickAgent(principal: Principal, name: string): Promise<string> {
   const { headers } = principal
+  const screening = name === screeningAgent
+  const tokens = screening ? 512 : 16384
   const { data } = await upstreamJSON('/agents?creator=mine', headers)
   let agent = data?.find(item => item.name === name && !item.is_builtin)
   if (!agent) {
@@ -190,7 +195,8 @@ async function createProfileSession(principal: Principal, title = agentName, nam
       name,
       config: {
         agent_mode: 'quick-answer', agent_type: 'custom', model_id: model.id,
-        max_completion_tokens: 16384, multi_turn_enabled: false, memory_enabled: false,
+        ...(screening ? { system_prompt: screeningPrompt, temperature: 0 } : {}),
+        max_completion_tokens: tokens, multi_turn_enabled: false, memory_enabled: false,
         kb_selection_mode: 'none', retrieve_kb_only_when_mentioned: true, web_search_enabled: false,
       },
     })
@@ -198,12 +204,21 @@ async function createProfileSession(principal: Principal, title = agentName, nam
   }
   if (!agent?.id || agent.config?.agent_mode !== 'quick-answer' || agent.config?.kb_selection_mode !== 'none' ||
     agent.config?.memory_enabled !== false || agent.config?.multi_turn_enabled !== false ||
-    Number(agent.config?.max_completion_tokens) < 16384) {
-    throw new Error(`请检查「${name}」的问答配置，需关闭知识库、记忆和多轮历史，输出额度至少 16384`)
+    (screening && (!agent.config.system_prompt || agent.config.web_search_enabled)) ||
+    Number(agent.config?.max_completion_tokens) < tokens) {
+    throw new Error(`请检查「${name}」的问答配置，需关闭知识库、记忆和多轮历史，输出额度至少 ${tokens}`)
   }
-  const session = await upstreamJSON('/sessions', headers, { title })
+  return agent.id
+}
+
+async function createProfileSession(principal: Principal, title = agentName, name = agentName) {
+  const key = JSON.stringify([principal.scope, name])
+  const pending = quickAgentSetup.get(key) ?? ensureQuickAgent(principal, name).finally(() => quickAgentSetup.delete(key))
+  quickAgentSetup.set(key, pending)
+  const agent = await pending
+  const session = await upstreamJSON('/sessions', principal.headers, { title })
   if (!session.data?.id) throw new Error('无法创建档案整理会话')
-  return { id: session.data.id, agent: agent.id }
+  return { id: session.data.id, agent }
 }
 
 async function generateProfile(principal: Principal, session: { id: string; agent?: string }, query: string, signal?: AbortSignal) {
@@ -665,6 +680,21 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryS
     }
     archiveSource = { files: snapshot.files, leadFileId: snapshot.leadFileId }
   }
+  let refusal: string | null
+  try {
+    refusal = await screenDemand(input.demand, async () => {
+      const session = await createProfileSession(principal, '初审受理判断', screeningAgent)
+      const query = JSON.stringify({
+        demand: input.demand, process: input.process,
+        instructions: '材料化学式和掺杂前缀（如 p-GaN、n-SiC）本身就是加工对象，无需再给出具体器件。多项需求只摘取第一组完整的 subject 和 goal 原文。仅有速率或预算，没有对象或目标时仍应拒绝。仅返回分类 JSON。',
+      })
+      return generateProfile(principal, session, query, AbortSignal.timeout(25_000))
+    })
+  } catch (error) {
+    if (error instanceof RequestError) throw error
+    throw new RequestError(503, '暂时无法判断受理条件，未发起初审，请稍后重试。')
+  }
+  if (refusal) throw new RequestError(422, refusal)
   const record: ReviewHistoryInput = input.kind === 'archive' ? input : { ...input, kind: 'manual' }
   const { rows } = await pool.query(`INSERT INTO customer_technical_reviews (scope, id, input, archive_source)
     VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), record, archiveSource])
@@ -802,6 +832,22 @@ async function checkAgentSources(principal: Principal, result: AgentResult) {
   }))
 }
 
+// Search can return several adjacent chunks under the best hit's ID. Only expose
+// individual native chunks already present in that hit, never the whole file.
+async function reviewPassages(principal: Principal, hits: KnowledgeReferenceLike[]) {
+  const pages = new Map<string, Promise<KnowledgeReferenceLike[]>>()
+  const groups = await Promise.all(hits.map(async hit => {
+    if (hit.chunk_type !== 'text' || !hit.knowledge_id || !hit.content || hit.content.length < 500) return [hit]
+    const page = Math.floor(Math.max(0, hit.chunk_index || 0) / 20) + 1
+    const path = '/chunks/' + encodeURIComponent(hit.knowledge_id) + '?page=' + page + '&page_size=20'
+    if (!pages.has(path)) pages.set(path, upstreamJSON(path, principal.headers).then(({ data }) =>
+      Array.isArray(data) ? data.filter(chunk => chunk.is_enabled) : []))
+    const chunks = await pages.get(path)!
+    return splitSearchHit(hit, chunks)
+  }))
+  return [...groups.flatMap(items => items.slice(0, 1)), ...groups.flatMap(items => items.slice(1))]
+}
+
 async function generateAgentReview(principal: Principal, input: ReviewHistoryInput): Promise<AgentResult> {
   const { scope, headers } = principal
   const ids = [sourceNames.capabilities, depositionJournalLibrary, sourceNames.meetings]
@@ -816,7 +862,7 @@ async function generateAgentReview(principal: Principal, input: ReviewHistoryInp
       const id = item.chunk_id || item.id
       if (!id || !item.knowledge_id || !ids.includes(item.knowledge_base_id || '') || (!item.content && !item.chunk_type?.startsWith('image_')) || refs.has(id)) continue
       refs.set(id, { id, knowledge_id: item.knowledge_id, knowledge_base_id: item.knowledge_base_id,
-        knowledge_filename: item.knowledge_filename, knowledge_title: item.knowledge_title, chunk_type: item.chunk_type,
+        knowledge_filename: item.knowledge_filename, knowledge_title: item.knowledge_title, chunk_type: item.chunk_type, chunk_index: item.chunk_index,
         source_locators: item.source_locators, source_chunk_id: item.source_chunk_id, content: item.content })
     }
   }
@@ -824,9 +870,12 @@ async function generateAgentReview(principal: Principal, input: ReviewHistoryInp
     query: input.demand.slice(0, 440), knowledge_base_ids: [id], match_count: 4,
   })).data))
   groups.forEach(collect)
+  const nativeHits = await reviewPassages(principal, [...refs.values()])
+  refs.clear()
+  collect(nativeHits)
   let correction = ''
   for (let attempt = 0; attempt < 2; attempt++) {
-    const passages = Array.from(refs.values()).slice(0, 16).map(ref => ({
+    const passages = Array.from(refs.values()).slice(0, 24).map(ref => ({
       chunk_id: ref.id, library: principal.libraries.find(lib => lib.id === ref.knowledge_base_id)?.name,
       title: ref.knowledge_title, content: ref.content?.slice(0, 1400),
     }))
@@ -839,13 +888,20 @@ async function generateAgentReview(principal: Principal, input: ReviewHistoryInp
       query, agent_id, agent_enabled: true, knowledge_base_ids: ids, web_search_enabled: false, disable_title: true,
     }, 180_000)
     let messageId = ''
-    const output = await readAnswer(response, event => {
-      messageId = event.assistant_message_id || messageId
-      if (event.finish_reason === 'incomplete') throw new RequestError(502, '智能体回答中断，请重试')
-      collect(event.knowledge_references)
-      collect(event.data?.references)
-      collect(event.data?.results)
-    })
+    let output: string
+    try {
+      output = await readAnswer(response, event => {
+        messageId = event.assistant_message_id || messageId
+        if (event.finish_reason === 'incomplete') throw new RequestError(502, '智能体回答中断，请重试')
+        collect(event.knowledge_references)
+        collect(event.data?.references)
+        collect(event.data?.results)
+      })
+    } catch (error) {
+      if (attempt > 0) throw error
+      correction = '上次回答中断。请精简引文并返回完整 JSON。'
+      continue
+    }
     try {
       const result = { ...parseAgentReview(output, input.demand, [...refs.values()]), sessionId, messageId }
       await checkAgentSources(principal, result)

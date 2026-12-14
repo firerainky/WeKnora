@@ -9,6 +9,17 @@ const report = computed(() => props.result.report)
 const selected = ref(-1)
 const expanded = ref('')
 const device = computed(() => report.value.device_assessments[selected.value])
+const scopes = computed(() => new Map(report.value.scopes.map(item => [item.id, item])))
+const questions = computed(() => report.value.questions.filter(q => !device.value || !q.metric_ids.length ||
+  q.metric_ids.some(id => device.value?.metric_results.some(r => r.metric_id === id))))
+function label(id: string) {
+  const scope = scopes.value.get(id)
+  return report.value.scopes.length > 1 && scope ? [scope.material, scope.process].filter(Boolean).join(' ') : ''
+}
+function ratio(basis: { numerator: string | null; denominator: string | null }, raw?: string) {
+  if (!basis.numerator || !basis.denominator || raw?.includes('/')) return ''
+  return basis.numerator + '/' + basis.denominator + ' '
+}
 const cases = computed(() => new Map(report.value.cases.map(item => [item.id, item])))
 const rows = computed(() => report.value.metrics.flatMap(metric => {
   const match = device.value?.metric_results.find(row => row.metric_id === metric.id)
@@ -19,11 +30,11 @@ const rows = computed(() => report.value.metrics.flatMap(metric => {
 }))
 // A generated summary can contradict the verified rows. Derive the headline from the selected evidence.
 const headline = computed(() => {
-  const outside = rows.value.filter(row => row.comparisons.length && row.comparisons.every(c =>
-    c.evidence_type === 'measurement' && c.observed?.kind === 'number' && c.numeric_relation === 'outside'))
-  if (outside.length) return outside.map(row => row.name).join('、') + '的实测值均未达到目标。'
+  const outside = rows.value.filter(row => row.status === 'not_met' && row.comparisons.length && row.comparisons.every(c =>
+    c.comparability === 'comparable' && c.evidence_type === 'measurement' && c.observed?.kind === 'number' && c.numeric_relation === 'outside'))
+  if (outside.length) return outside.map(row => [label(row.scope_id), row.name].filter(Boolean).join(' ')).join('、') + '的实测值均未达到目标。'
   const missing = rows.value.filter(row => row.status === 'no_evidence')
-  if (missing.length) return missing.map(row => row.name).join('、') + '暂无对应资料。'
+  if (missing.length) return missing.map(row => [label(row.scope_id), row.name].filter(Boolean).join(' ')).join('、') + '暂无对应资料。'
   return device.value?.summary ?? report.value.summary
 })
 function open(citation: Citation) {
@@ -40,7 +51,7 @@ function open(citation: Citation) {
       <button v-for="(item, index) in report.device_assessments" :key="index" :aria-pressed="selected === index"
         @click="selected = index; expanded = ''">
         {{ item.model }}
-        <template v-if="report.scopes.length > 1">{{ report.scopes.find(s => s.id === item.scope_id)?.process }}</template>
+        {{ label(item.scope_id) }}
         · {{ deviceLabels[item.assessment] }} · {{ item.metric_results.filter(r => r.status === 'met').length }}/{{ item.metric_results.length }} 项已证实满足
       </button>
     </nav>
@@ -52,14 +63,15 @@ function open(citation: Citation) {
           <tr>
             <th scope="row">
               <button :aria-expanded="expanded === row.id" @click="expanded = expanded === row.id ? '' : row.id">
+                <small v-if="!device && label(row.scope_id)" class="scope">{{ label(row.scope_id) }}</small>
                 {{ expanded === row.id ? '▾' : '▸' }} {{ row.name }}
                 <small v-if="row.original_term !== row.name">{{ row.original_term }}</small>
               </button>
             </th>
-            <td>{{ row.target?.raw || row.quote }}</td>
+            <td>{{ ratio(row.basis, row.target?.raw || row.quote) }}{{ row.target?.raw || row.quote }}</td>
             <td>
               <div v-for="c in row.comparisons" :key="c.id">
-                <small v-if="!device">{{ c.sample?.model }}</small> {{ c.observed?.raw || '未量化' }}
+                <small v-if="!device">{{ c.sample?.model }}</small> {{ ratio(c.basis, c.observed?.raw) }}{{ c.observed?.raw || '未量化' }}
               </div>
               <template v-if="!row.comparisons.length">—</template>
             </td>
@@ -82,7 +94,7 @@ function open(citation: Citation) {
         </template>
       </tbody>
     </table>
-    <p v-for="(q, i) in report.questions" :key="i"><strong>待确认</strong>　{{ q.text }}</p>
+    <p v-for="(q, i) in questions" :key="i"><strong>待确认</strong>　{{ q.text }}</p>
   </article>
 </template>
 
@@ -95,6 +107,7 @@ nav button { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--bord
 nav button[aria-pressed=true] { background: var(--teal); color: white; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 td, th { padding: 12px 6px; text-align: left; border-bottom: 1px solid var(--border); }
+.scope { display: block; }
 small { font-weight: 400; color: var(--muted); }
 .evidence { line-height: 1.9; background: var(--td-bg-color-secondarycontainer); }
 .evidence td > div + div { margin-top: 8px; }

@@ -52,8 +52,8 @@ export async function listTechnicalReviews(customer?: string, before?: string) {
   return (await get<{ data: ReviewHistoryPage }>(`${path}?${query}`)).data
 }
 
-export async function startTechnicalReview(input: ReviewHistoryInput) {
-  return (await post<{ data: ReviewHistorySummary }>(path, input)).data
+export async function startTechnicalReview(input: ReviewHistoryInput, signal?: AbortSignal) {
+  return (await post<{ data: ReviewHistorySummary }>(path, input, { signal, timeout: 125_000 })).data
 }
 
 export async function finishTechnicalReview(id: string, outcome: ReviewHistoryOutcome) {

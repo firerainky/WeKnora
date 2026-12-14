@@ -1,3 +1,4 @@
+import { readModelJSON } from './reviewScreening'
 import Ajv2020 from 'ajv/dist/2020.js'
 import schema from '../../docs/poc/technical-review/schema.json' with { type: 'json' }
 import type { AgentReview, Citation, ReviewValue } from '../src/views/customer-insights/agentReview'
@@ -44,7 +45,7 @@ function bounds(value: ReviewValue | null): Bounds | undefined {
   const factor = (scale[base] ?? 1) * (time === 's' ? 60 : 1)
   const dimension = (scale[base] ? 'nm' : base) + (time ? '/' + (time === 's' ? 'min' : time) : '')
   const raw = value.raw.normalize('NFKC').replace(/\s/g, '').replace(/um/g, 'μm')
-  const numbers = raw.match(/\d+(?:\.\d+)?/g)?.map(Number) ?? []
+  const numbers = raw.match(/\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)?.map(Number) ?? []
   if (!unit || unit.split('/').length > 2) return
   // Some models express the structured value in the target unit. Recompute from the verbatim measurement.
   const original = raw.match(/^(?:[<>]=?|[≤≥=])?(\d+(?:\.\d+)?)(nm|μm|mm|Å)(?:\/(min|s))?$/)
@@ -64,7 +65,7 @@ function bounds(value: ReviewValue | null): Bounds | undefined {
   }
   const op = { gt: '>', gte: '≥', lt: '<', lte: '≤', eq: '=' }[value.op]
   const actual = raw.replace('>=','≥').replace('<=','≤').match(/[<>≥≤=]/)?.[0] ?? '='
-  if (numbers.length !== 1 || numbers[0] !== value.value || actual !== op || /[-±]/.test(raw)) return
+  if (numbers.length !== 1 || numbers[0] !== value.value || actual !== op || /[-±−]/.test(raw.replace(/[eE]-\d+/, ''))) return
   const n = value.value * factor
   return { dimension, lo: op === '<' || op === '≤' ? -Infinity : n, hi: op === '>' || op === '≥' ? Infinity : n,
     left: op !== '>', right: op !== '<' }
@@ -81,12 +82,67 @@ function compare(target: ReviewValue | null, observed: ReviewValue | null) {
   return 'overlap'
 }
 
+function normalizeValue(value: ReviewValue | null, basis: Metric['basis']) {
+  if (value && 'op' in value && String(value.kind) === value.op && ['eq','lt','lte','gt','gte'].includes(value.op)) {
+    value.kind = 'number'
+  }
+  if (basis?.numerator && basis?.denominator && (value?.kind === 'number' || value?.kind === 'range') &&
+    (value.unit == null || value.unit === '')) value.unit = '1'
+}
+
+function normalizeContract(report: AgentReview) {
+  if (!Array.isArray(report?.metrics)) return
+  for (const metric of report.metrics) {
+    normalizeValue(metric?.target, metric?.basis)
+    if (Array.isArray(metric?.comparisons)) for (const row of metric.comparisons) {
+      normalizeValue(row?.observed, row?.basis)
+    }
+  }
+  if (!Array.isArray(report.device_assessments)) return
+  if (Array.isArray(report.cases) && report.cases.length && report.cases.every(c => c?.model === null)) {
+    report.device_assessments = []
+    report.summary = '资料中没有可核实的设备型号，仅展示逐项对照。'
+  }
+  for (const device of report.device_assessments) {
+    if (!Array.isArray(device?.metric_results)) continue
+    for (const row of device.metric_results) {
+      if (row?.status === 'clarify' && row.comparison_ids?.length) row.status = 'verify'
+    }
+  }
+}
+
+const canonical = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').replace(/英寸/g, 'inch').replace(/晶圆/g, 'Wafer')
+function sameConditions(scope: AgentReview['scopes'][number], sample: AgentReview['cases'][number], m: Metric, c: Comparison) {
+  const materials = sample.material?.split(/[（()）]/).map(canonical)
+  if (scope.material && !materials?.includes(canonical(scope.material))) return false
+  if (!sample.process || canonical(scope.process) !== canonical(sample.process)) return false
+  const actual = [...sample.conditions, ...c.basis.conditions, sample.process, sample.material || ''].map(canonical)
+  return [...scope.conditions, ...m.basis.conditions].every(v => actual.includes(canonical(v))) &&
+    (['object','numerator','denominator','method'] as const).every(k =>
+      !m.basis[k] || canonical(m.basis[k]!) === canonical(c.basis[k] || ''))
+}
+
+// Keep model suffixes intact. PDF text extraction often renders a superscript ™ as TM.
+function hasModel(text: string, model: string) {
+  const normalized = (s: string) => s.replace(/™|®|TM(?=-)/g, '').normalize('NFKC').replace(/\s+/g, ' ')
+  const escaped = normalized(model).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return !!escaped && new RegExp('(?:^|[^a-zA-Z0-9-])' + escaped + '(?![a-zA-Z0-9-])').test(normalized(text))
+}
+
 export function parseAgentReview(output: string, demand: string, refs: KnowledgeReferenceLike[]) {
   // WeKnora expands inline citations to XML even inside a quoted JSON field.
   const payload = output.replace(/("chunk_id"\s*:\s*")<kb\s+[^<>]*?\bchunk_id="([\w-]+)"[^<>]*?\s*\/>"/g, '$1$2"')
-  const report: unknown = JSON.parse(payload.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ''))
+  const report = readModelJSON(payload) as AgentReview
+  normalizeContract(report)
   check(validate(report), '格式错误 ' + validate.errors?.[0]?.instancePath + ' ' + validate.errors?.[0]?.message)
-  check(report.metrics.length || report.questions.length, '缺少指标或补充问题')
+  check(report.metrics.length, '没有识别到可核对的技术要求')
+  // A model can list unrelated literature after correctly finding no matching evidence.
+  // Never attribute such sources to the requested material or display an invented candidate.
+  if (report.metrics.every(m => m.status === 'no_evidence' && !m.comparisons.length)) {
+    report.cases = []
+    report.device_assessments = []
+    report.summary = '本次检索没有找到对应的实测资料，无法判断设备是否满足要求。'
+  }
   const scopes = byId(report.scopes)
   const cases = byId(report.cases)
   const metrics = byId(report.metrics)
@@ -108,8 +164,11 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
   for (const scope of scopes.values()) check(demand.includes(scope.quote), '工序引文不在需求中')
   for (const item of cases.values()) {
     const text = verify(item.citations)
-    check(!item.model || text.includes(item.model), '型号缺少原文')
+    check(!item.model || hasModel(text, item.model), '型号缺少原文')
   }
+  const byChunk = new Map(refs.map(ref => [ref.id, ref]))
+  const models = new Set(report.cases.flatMap(item => item.model ? [item.model] : []))
+  const reduced = new Set<string>()
   for (const metric of metrics.values()) {
     const scope = scopes.get(metric.scope_id)
     check(scope && demand.includes(metric.quote) && (!metric.target || metric.quote.includes(metric.target.raw)), '需求原文或目标有误')
@@ -117,15 +176,37 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
       const sample = cases.get(c.case_id)
       const text = verify(c.citations)
       check(sample && (!c.observed || text.includes(c.observed.raw)), '案例或实测引文有误')
-      if (c.comparability === 'comparable') {
-        check((!scope.material || scope.material === sample.material) && scope.process === sample.process &&
-          scope.conditions.every(condition => sample.conditions.includes(condition)) &&
-          metric.basis.conditions.every(condition => c.basis.conditions.includes(condition)) &&
-          (['object','numerator','denominator','method'] as const).every(k => !metric.basis[k] || metric.basis[k] === c.basis[k]), '案例条件不一致')
+      if (sample.model && models.size > 1 && c.observed) {
+        const model = sample.model
+        const documents = new Set(sample.citations.filter(source => hasModel(source.quote || '', model))
+          .map(source => byChunk.get(source.chunk_id)?.knowledge_id))
+        const measurements = c.citations.filter(source => source.quote?.includes(c.observed!.raw))
+        check(measurements.some(source => {
+          const ref = byChunk.get(source.chunk_id)
+          if (hasModel(source.quote!, model)) return true
+          if (!ref || !documents.has(ref.knowledge_id)) return false
+          const other = [...models].some(name => name !== model && hasModel(ref.content || '', name))
+          return !other || sample.citations.some(item => item.chunk_id === source.chunk_id && hasModel(item.quote || '', model))
+        }), '型号与实测出处不一致')
       }
-      const relation = compare(metric.target, c.observed)
+      const reversed = metric.basis.numerator && metric.basis.denominator &&
+        metric.basis.numerator === c.basis.denominator && metric.basis.denominator === c.basis.numerator
+      const relation = reversed ? 'undetermined' : compare(metric.target, c.observed)
+      if (reversed || (c.comparability === 'comparable' &&
+        (relation === 'undetermined' || !sameConditions(scope, sample, metric, c)))) {
+        c.comparability = reversed ? 'incompatible' : 'partial'
+        c.reason = reversed ? '选择比方向相反，不能直接比较。' : '样品条件或测量口径未能逐项核实。'
+        reduced.add(metric.id)
+      }
       if (relation === 'undetermined' && c.numeric_relation !== 'not_applicable') c.numeric_relation = relation
+      if (relation !== 'undetermined' && c.numeric_relation === 'undetermined' && c.comparability !== 'comparable') {
+        c.numeric_relation = relation
+      }
       if (relation !== 'undetermined') check(relation === c.numeric_relation, '数值关系错误 ' + c.id)
+    }
+    if (reduced.has(metric.id) && metric.comparisons.every(c => !decisive(metric, c))) {
+      metric.status = 'verify'
+      metric.reason = '需核对实测条件及量测口径。'
     }
     verifyStatus(metric, metric.comparisons, metric.status)
   }
@@ -138,10 +219,16 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
     const scoped = report.metrics.filter(m => m.scope_id === device.scope_id)
     const results = new Map(device.metric_results.map(r => [r.metric_id, r]))
     check(results.size === scoped.length && results.size === device.metric_results.length, '设备指标未覆盖完整')
+    if (device.assessment === 'demonstrated' && scoped.some(m => reduced.has(m.id) &&
+      m.comparisons.some(c => device.joint_case_ids.includes(c.case_id) && c.comparability !== 'comparable'))) {
+      device.assessment = 'needs_validation'
+      device.joint_case_ids = []
+    }
     for (const m of scoped) {
       const r = results.get(m.id)
       const rows = m.comparisons.filter(c => cases.get(c.case_id)?.model === device.model)
       check(r && rows.length === r.comparison_ids.length && rows.every(c => device.case_ids.includes(c.case_id) && r.comparison_ids.includes(c.id)), '设备引用不匹配')
+      if (reduced.has(m.id) && rows.length && rows.every(c => !decisive(m, c))) r.status = 'verify'
       verifyStatus(m, rows, r.status)
       for (const id of device.joint_case_ids) {
         check(rows.some(c => c.case_id === id && decisive(m, c) === 'met'), '不能跨案例合并达标')
@@ -151,12 +238,16 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
       check(device.metric_results.every(r => r.status === 'met'), '设备存在未确认或冲突的指标')
     }
     const gap = device.metric_results.some(r => r.status === 'not_met')
+    if (!gap && device.assessment === 'gap' && scoped.some(m => reduced.has(m.id))) device.assessment = 'needs_validation'
+    if (scoped.some(m => reduced.has(m.id))) device.summary = device.model + ' 的部分指标需核对实测条件及量测口径。'
     check(gap === (device.assessment === 'gap'), '设备差距结论不一致')
   }
   for (const m of metrics.values()) for (const c of m.comparisons) {
     const model = cases.get(c.case_id)?.model
     check(!model || assessed.has(JSON.stringify([m.scope_id, model])), '缺少设备评估')
   }
+  if (reduced.size) report.summary = '部分指标缺少同条件实测，需进一步验证。'
+  check(validate(report), '校验后报告格式无效')
   return { report, references: [...cited].map(({content, ...ref}) => ref) }
 }
 
@@ -182,4 +273,25 @@ export const reviewInstructions = `本次任务是按 contract.root 的字段直
 3. contract 中类型名代表对应字段定义，数组可重复。每个 case 和每个 comparison 各自必须有 citations 数组，例如 [{"chunk_id":"实际片段ID","quote":"连续原文","kind":"text"}]。案例引文含型号，每项对照引文含 observed.raw，禁止翻译原文或改变空格。不要省略 basis 的任何字段。
 4. 资料未明确同工序、同口径时 comparability=partial，指标和设备逐项均为 verify，设备为 needs_validation。± 与单边限值之间 numeric_relation=undetermined，范围仅部分覆盖为 overlap。仅可比且明确的实测不达标才用 not_met 和 gap。无对照才用 no_evidence。每台设备的 metric_results 覆盖全部需求指标。不要为未参与比较的型号生成评估。
 5. value 和 unit 使用 raw 原始数字与单位。速率换算 1 μm/min = 1000 nm/min。仅在引用能确认相同工序、对象和条件时使用 comparable，否则使用 partial。summary 用一句话概括，不重复数值。不要输出 <kb> 标签。
+6. 选择比等无量纲数值的 unit 必须填写字符串 "1"，raw 只取含比较符的原始数值。保留 numerator、denominator 的化学式，方向相反时不得直接比大小，comparability=incompatible、numeric_relation=undetermined、status=verify。
+7. 同一材料同一道工序的多项指标共用同一个 scope。不同材料分 scope。材料、工序、样品条件及 basis.object 在两侧含义一致时请用完全一致的短语，条件数组只放限制条件。按每组实际实测型号独立列出 device_assessments。
+8. 不要用文档摘要、历史客户要求、技术规格冒充实测，不要拼接原文或用省略号。原文没有型号填 null，缺少匹配证据时保留需求指标且 comparisons=[]。不要把没有对应测量的案例强行关联到指标。设备与实测必须有原文关联。角度基准、量测方法不清楚时只作参考。基板尺寸等限制条件属于 scope.conditions，不重复列入指标。
+9. 每个引用只能截取一个片段内的连续文字。跨片段需分别引用。设备型号必须是设备名，腔室编号、样品号、实验编号或图号不能当作型号。仅知道腔室编号时 model=null，编号放到 cases[].conditions。数字类型 kind=number。
+10. target.raw 必须逐字截自同一 metrics[].quote，包含原比较符、数字、空格和单位，保留大小写及 ℃ 等原字符。observed.raw 必须逐字截自对应的实测引文。严禁用资料中规格表的写法替换 demand 原文。上下限含义不明确时按待核实处理。
 请直接提交 JSON。`
+
+export function splitSearchHit(hit: KnowledgeReferenceLike, chunks: KnowledgeReferenceLike[]): KnowledgeReferenceLike[] {
+  const candidates = chunks.filter(chunk => chunk.id && chunk.knowledge_id === hit.knowledge_id &&
+    chunk.knowledge_base_id === hit.knowledge_base_id && chunk.chunk_type === 'text' && chunk.content?.trim() &&
+    (chunk.id === hit.id || hit.content?.includes(chunk.content.trim())))
+  const primary = candidates.find(chunk => chunk.id === hit.id)
+  if (!primary) return [hit]
+  return [primary, ...candidates.filter(chunk => chunk !== primary)
+    .sort((a, b) => Math.abs(a.chunk_index! - primary.chunk_index!) - Math.abs(b.chunk_index! - primary.chunk_index!))
+    .slice(0, 6)].map(chunk => ({
+      id: chunk.id, knowledge_id: chunk.knowledge_id, knowledge_base_id: chunk.knowledge_base_id,
+      knowledge_filename: hit.knowledge_filename, knowledge_title: hit.knowledge_title,
+      chunk_type: chunk.chunk_type, chunk_index: chunk.chunk_index, content: chunk.content,
+      source_locators: chunk.source_locators ?? (chunk.id === hit.id ? hit.source_locators : undefined),
+    }))
+}

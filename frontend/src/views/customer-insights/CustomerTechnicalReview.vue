@@ -62,6 +62,7 @@ const historicalLoading = ref(false)
 const historicalError = ref('')
 const status = ref('')
 const error = ref('')
+const refusal = ref('')
 const history = ref<ReviewHistorySummary[]>([])
 const historyMore = ref(false)
 const historyLoading = ref(false)
@@ -142,6 +143,7 @@ async function openWorkbookRecord(record: EtchingWorkbookCase) {
 
 function clearResult() {
   request?.abort()
+  refusal.value = ''
   latest.value = undefined
   latestId.value = ''
   error.value = ''
@@ -279,7 +281,7 @@ async function buildReview() {
   clearResult()
   const controller = new AbortController()
   request = controller
-  status.value = '正在登记初审需求…'
+  status.value = '正在判断是否具备初审条件…'
   const demand = reviewDemandText(input)
   let saved: ReviewHistorySummary | undefined
   try {
@@ -291,7 +293,7 @@ async function buildReview() {
     } else {
       registration = { kind: 'manual', company: input.company, title: demand.split('\n', 1)[0].trim().slice(0, 80), demand, process }
     }
-    saved = await startTechnicalReview(registration)
+    saved = await startTechnicalReview(registration, controller.signal)
     const id = saved.id
     if (!disposed) history.value = [saved, ...history.value.filter(row => row.id !== id)]
     if (controller.signal.aborted) return
@@ -304,7 +306,8 @@ async function buildReview() {
   } catch (failure) {
     if (controller.signal.aborted) return
     const message = reviewError(failure, saved ? '技术初审生成失败，请重试。' : '未能登记初审需求，请重试。')
-    error.value = message
+    if (!saved && (failure as { status?: number })?.status === 422) refusal.value = message
+    else error.value = message
   } finally {
     if (saved && !disposed) void loadHistory()
     request = undefined
@@ -387,6 +390,7 @@ async function buildReview() {
         </t-button>
       </form>
       <p v-if="status" class="muted" role="status">{{ status }}</p>
+      <p v-if="refusal" role="status" class="muted"><strong>未发起初审</strong>　{{ refusal }}</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
     </section>
 
