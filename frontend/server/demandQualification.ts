@@ -1,3 +1,4 @@
+import { classifyTechnical } from './technicalGrade'
 import Ajv2020 from 'ajv/dist/2020.js'
 import schema from '../../docs/poc/demand-trends/schema.json' with { type: 'json' }
 import type { ArchiveSnapshot } from '../src/views/customer-insights/customerArchive'
@@ -446,8 +447,6 @@ export function finalize(sources: Source[], decisions: Decision[]) {
         main.business = 'B1'
         row.route = '观察'
       }
-      if (main.technical === 'T2' && /\d+\s*(mg|kg|g|μm|um|nm)\b/i.test(notes) && /必要|要求|需要/.test(notes))
-        main.technical = 'T3'
       if (
         main.technical >= 'T2' &&
         main.business === 'B2' &&
@@ -461,5 +460,21 @@ export function finalize(sources: Source[], decisions: Decision[]) {
     if (row.route === '项目' && main.business !== 'B3')
       row.route = main.technical >= 'T2' ? '技术' : main.business === 'B2' ? '选型' : '待核'
   }
+  for (const row of rows) {
+    const source = byId.get(row.id)!
+    for (const item of row.items) {
+      const evidence = technicalEvidence(source, row, item)
+      item.technical = classifyTechnical(evidence).grade
+    }
+    const main = row.items[0]
+    if (main && row.route === '技术' && main.technical < 'T2') row.route = main.business === 'B2' ? '选型' : '观察'
+  }
   return rows
+}
+
+export function technicalEvidence(source: Source, row: Decision, item: Item) {
+  if (source.kind !== '展会' || row.items.length !== 1) return item.evidence
+  // Exclude product checkboxes, sales actions and the industry tag.
+  const notes = source.fields.备注 || ''
+  return item.evidence.filter((q) => notes.includes(q))
 }
