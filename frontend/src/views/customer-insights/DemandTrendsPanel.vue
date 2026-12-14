@@ -70,11 +70,32 @@ const groups = computed(() => {
 })
 const reviewOpen = ref(false)
 const pending = computed(() => snapshot.value?.demands.filter((d) => d.needsReview || !d.customerId) ?? [])
+const showAutomatic = ref(false)
+function toggleReview(automatic: boolean) {
+  reviewOpen.value = !reviewOpen.value || showAutomatic.value !== automatic
+  showAutomatic.value = automatic
+}
+const auditRows = computed(() =>
+  showAutomatic.value
+    ? (snapshot.value?.automatic ?? [])
+    : pending.value.map((demand) => ({
+        demand,
+        action: demand.customerId ? '事项关联' : '客户归属',
+        reason: demand.reviewReason || '证据不足，需核对原文',
+      })),
+)
+const auditGroups = computed(() =>
+  [...new Set(auditRows.value.map((x) => x.reason))].map((reason) => ({
+    reason,
+    entries: auditRows.value.filter((x) => x.reason === reason),
+  })),
+)
 const sourceLabel = (s: TrendSource) =>
   (s.kind === 'lead' ? '展会线索' : '营业报告') + ' · ' + s.sheet + ' 第 ' + s.row + ' 行'
 watch([source, snapshot], () => {
   month.value = ''
   reviewOpen.value = false
+  showAutomatic.value = false
 })
 watch([layer, source, month, snapshot], () => {
   query.value = ''
@@ -94,8 +115,21 @@ watch(filtered, () => {
       <div>
         <h2>需求趋势</h2>
         <small v-if="snapshot">展会线索 {{ snapshot.leadRows }} 条　营业报告 {{ snapshot.reportRows }} 条</small>
-        <button v-if="pending.length" class="review" :aria-expanded="reviewOpen" @click="reviewOpen = !reviewOpen">
-          待核 {{ pending.length }} 项，未计入 {{ reviewOpen ? '−' : '+' }}
+        <button
+          v-if="pending.length"
+          class="review"
+          :aria-expanded="reviewOpen && !showAutomatic"
+          @click="toggleReview(false)"
+        >
+          待核 {{ pending.length }} 项，未计入 {{ reviewOpen && !showAutomatic ? '−' : '+' }}
+        </button>
+        <button
+          v-if="snapshot?.automatic?.length"
+          class="review"
+          :aria-expanded="reviewOpen && showAutomatic"
+          @click="toggleReview(true)"
+        >
+          自动处理 {{ snapshot.automatic.length }} 项 {{ reviewOpen && showAutomatic ? '−' : '+' }}
         </button>
       </div>
       <div class="tools">
@@ -129,19 +163,24 @@ watch(filtered, () => {
     <template v-if="snapshot">
       <section v-if="reviewOpen" class="box reviewList">
         <div class="line">
-          <h3>待核事项 <small>全部来源 · 全部月份</small></h3>
+          <h3>{{ showAutomatic ? '自动处理记录' : '待核事项' }} <small>全部来源 · 全部月份</small></h3>
           <button class="link" @click="reviewOpen = false">收起</button>
         </div>
-        <details v-for="d in pending" :key="d.id">
+        <details v-for="group in auditGroups" :key="group.reason" class="audit-group">
           <summary>
-            {{ d.customer || d.observations[0]?.source.company || '客户不详' }} · {{ d.observations[0]?.title }}
-            <small>{{ d.customerId ? '事项关联待核' : '客户归属待核' }}</small>
+            <b>{{ group.entries[0].action }}</b
+            >　{{ group.reason }} · {{ group.entries.length }} 项
           </summary>
-          <article v-for="o in d.observations" :key="o.id">
-            <p>{{ o.quote }}</p>
-            <small v-if="preview">{{ sourceLabel(o.source) }}</small
-            ><button v-else class="link" @click="emit('source', o.source)">{{ sourceLabel(o.source) }} ↗</button>
-          </article>
+          <details v-for="{ demand: d } in group.entries" :key="d.id">
+            <summary>
+              {{ d.customer || d.observations[0]?.source.company || '客户不详' }} · {{ d.observations[0]?.title }}
+            </summary>
+            <article v-for="o in d.observations" :key="o.id">
+              <p>{{ o.quote }}</p>
+              <small v-if="preview">{{ sourceLabel(o.source) }}</small>
+              <button v-else class="link" @click="emit('source', o.source)">{{ sourceLabel(o.source) }} ↗</button>
+            </article>
+          </details>
         </details>
       </section>
       <div class="box">
@@ -251,9 +290,7 @@ watch(filtered, () => {
           按已发布的原文片段试算。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。片段可能不完整，未识别不代表没有需求。
         </p>
         <p>
-          全部资料中 {{ pending.length }} 项待核，{{
-            snapshot.skippedSources?.length || 0
-          }}
+          全部资料中 {{ pending.length }} 项待核，{{ snapshot.skippedSources?.length || 0 }}
           条资料待处理，均未计入。
         </p>
         <template v-if="!preview"
@@ -273,6 +310,12 @@ watch(filtered, () => {
   padding: 16px 24px;
   max-height: 350px;
   overflow: auto;
+}
+.audit-group > details {
+  margin-left: 22px;
+}
+.audit-group b {
+  color: var(--teal);
 }
 .reviewList summary {
   padding: 8px 0;

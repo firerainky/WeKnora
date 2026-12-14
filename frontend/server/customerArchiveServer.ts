@@ -1,3 +1,4 @@
+import { resolveTrendReview } from './trendResolution'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
@@ -7,7 +8,7 @@ import { buildInsightCompanies, readSalesReports, type InsightCompany } from '..
 import { digest, prepareCompany, publishCompany, validateProfile } from './customerArchiveModel'
 import { analyzeResearch } from './customerResearchModel'
 import type { ResearchReviewSource, ResearchSnapshot } from '../src/views/customer-insights/researchIssues'
-import { analyzeTrends, recoverTrendSourceCounts, trendSourceCounts, trendWorkbookRecords, type TrendRecord } from './customerTrendModel'
+import { analyzeTrends, recoverTrendRecords, trendSourceCounts, trendWorkbookRecords, type TrendRecord } from './customerTrendModel'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
 import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/demandTrends'
 import { analyzeResearchDashboard } from './customerResearchDashboard'
@@ -453,15 +454,17 @@ async function trendPublication(principal: Principal) {
   const key = publicationKey(principal.scope, 'trends')
   const publication = await state(key)
   const snapshot: TrendSnapshot | null = publication.snapshot
-  if (!snapshot || (snapshot.coverage && snapshot.processMentions)) return publication
-  const counts = await recoverTrendSourceCounts(snapshot, async file => {
+  if (!snapshot) return publication
+  const complete = snapshot.coverage && snapshot.processMentions
+  if (complete && !snapshot.demands.some(d => !d.customerId || d.needsReview)) return publication
+  // Recompute from the exact published workbooks. Never overwrite the original decisions.
+  const records = await recoverTrendRecords(snapshot, async file => {
     const { rows } = await pool.query('SELECT content FROM customer_archive_workbooks WHERE scope=$1 AND digest=$2', [principal.scope, file.digest])
     return rows[0] ? Uint8Array.from(rows[0].content).buffer : undefined
   }).catch(() => undefined)
-  if (!counts) return publication
-  await pool.query(`UPDATE customer_archive_publications SET snapshot=snapshot || $3::jsonb
-    WHERE scope=$1 AND snapshot->>'id'=$2 AND NOT (snapshot ? 'processMentions')`, [key, snapshot.id, JSON.stringify(counts)])
-  return { ...publication, snapshot: { ...snapshot, ...counts } }
+  if (!records) return publication
+  const counts = complete ? {} : trendSourceCounts(records, snapshot.demands, snapshot.skippedSources ?? [])
+  return { ...publication, snapshot: resolveTrendReview({ ...snapshot, ...counts }, records) }
 }
 
 async function refreshResearch(principal: Principal, job: ArchiveJob) {

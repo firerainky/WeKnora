@@ -39,7 +39,7 @@ export function trendSourceCounts(records: TrendRecord[], demands: TrendDemand[]
   return { coverage: trendCoverage(records.map(record => record.source), skipped), processMentions }
 }
 
-export async function recoverTrendSourceCounts(snapshot: TrendSnapshot, read: (file: ArchiveFile) => Promise<ArrayBuffer | undefined>) {
+export async function recoverTrendRecords(snapshot: TrendSnapshot, read: (file: ArchiveFile) => Promise<ArrayBuffer | undefined>) {
   const skipped = snapshot.skippedSources ?? []
   const kinds = new Map([...skipped, ...snapshot.demands.flatMap(demand => demand.observations.map(item => item.source))]
     .map(source => [source.documentId, source.kind]))
@@ -61,7 +61,12 @@ export async function recoverTrendSourceCounts(snapshot: TrendSnapshot, read: (f
     sources.filter(row => row.kind === 'report').length !== snapshot.reportRows) return undefined
   const sourceIds = new Set(sources.map(source => source.id))
   if (skipped.some(row => !sourceIds.has(row.id))) return undefined
-  return trendSourceCounts(recovered, snapshot.demands, skipped)
+  return recovered
+}
+
+export async function recoverTrendSourceCounts(...args: Parameters<typeof recoverTrendRecords>) {
+  const records = await recoverTrendRecords(...args)
+  if (records) return trendSourceCounts(records, args[0].demands, args[0].skippedSources ?? [])
 }
 type AskModel = <T>(prompt: string, input: unknown, validate: (result: unknown) => T) => Promise<T>
 type Owner = { name: string; aliases: string[]; quote: string }

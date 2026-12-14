@@ -30,6 +30,7 @@ export type TrendDemand = {
   id: string
   customerId: string | null
   customer: string
+  reviewReason?: string
   needsReview: boolean
   observations: TrendObservation[]
 }
@@ -45,6 +46,7 @@ export type TrendSnapshot = {
   coverage?: TrendCoverage[]
   processMentions?: TrendProcessMention[]
   demands: TrendDemand[]
+  automatic?: { demand: TrendDemand; action: '归属' | '分流' | '重复'; reason: string }[]
 }
 
 export type TrendCoverage = { month: string; lead: number; report: number; skippedLead: number; skippedReport: number }

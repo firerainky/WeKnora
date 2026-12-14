@@ -30,7 +30,7 @@ export function prepareCompany(company: InsightCompany) {
 
 export function validateProfile(output: string, input: ReturnType<typeof prepareCompany>) {
   const raw = output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')
-  const result = JSON.parse(raw)
+  const result: Pick<ArchivedCompany, 'demands' | 'activities'> = JSON.parse(raw)
   if (!Array.isArray(result?.demands) || result.demands.length > 12 || !Array.isArray(result.activities)) {
     throw new Error('模型未返回有效的需求和时间线')
   }
