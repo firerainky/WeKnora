@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ArchivedCompany } from './customerArchive'
-import { countReviewableDemands, decodeTechnicalReviewOutput, parseTechnicalReview, prepareReview, reviewBlocker, reviewContextIssue, reviewJudgment, reviewModelInput, reviewSearchQuery, reviewTopics, type ReviewRequirement } from './customerTechnicalReview'
+import { countReviewableDemands, reviewBlocker, reviewContextIssue, reviewJudgment, reviewDemandText, reviewSourceExcerpt, reviewTopics, type ReviewRequirement } from './customerTechnicalReview'
 
 const company: ArchivedCompany = {
   key: 'sample',
@@ -18,22 +18,13 @@ const company: ArchivedCompany = {
 
 test('a review uses the selected demand’s original records, excluding unrelated metrics and generated summaries', () => {
   const [topic] = reviewTopics(company)
-  const { request, references } = prepareReview(topic, [])
-  assert.equal(references.length, 1)
-  assert.match(request.sources[0].excerpt, /客户关注均匀性/)
-  assert.doesNotMatch(request.sources[0].excerpt, /90°|模型摘要/)
-})
-
-test('manual reviews use one input kind and archived searches use the saved demand scope', () => {
-  const [topic] = reviewTopics(company)
-  const manual = { company: '', text: company.leads[0].notes } as const
-  const { request, references } = prepareReview(manual, [])
-  assert.equal(request.input_kind, 'manual')
-  assert.equal(request.sources[0].title, '手动录入')
-  assert.equal(request.sources[0].kind, 'manual')
-  assert.equal(references[0].kind, 'manual')
-  assert.equal(reviewSearchQuery(manual), manual.text)
-  assert.equal(reviewSearchQuery(topic), topic.title)
+  assert.equal(topic.records.length, 1)
+  const source = reviewSourceExcerpt(topic.records[0])
+  assert.match(source, /客户关注均匀性/)
+  assert.doesNotMatch(source, /90°|模型摘要/)
+  assert.equal(reviewDemandText(topic), [topic.title, ...topic.conditions].join('\n'))
+  const text = company.leads[0].notes
+  assert.equal(reviewDemandText({ company: '', text }), text)
 })
 
 function row(label: string, quote: string, evidenceQuote: string, target: string, observed: string): ReviewRequirement {
@@ -50,20 +41,11 @@ function row(label: string, quote: string, evidenceQuote: string, target: string
   }
 }
 
-test('review uses grounded citations and recalculates unit conversions and threshold judgments', () => {
+test('historical reports recalculate unit conversions and threshold judgments', () => {
   const rate = row('刻蚀速率', 'InP 刻蚀速率 ≥2.0 μm/min', 'NE550 InP 刻蚀速率 1762 nm/min', '≥2.0 μm/min', '1762 nm/min')
-  const { request } = prepareReview({ company: '', text: rate.quote },
-    [{ knowledge_id: 'doc', content: rate.evidence!.quote }])
-  const value = { requirements: [rate], questions: [] }
-  const review = parseTechnicalReview(value, request.sources)
-  assert.equal(reviewJudgment(review.requirements[0]), '现有实测未达标')
+  assert.equal(reviewJudgment(rate), '现有实测未达标')
+  assert.equal(reviewJudgment({ ...rate, evidence: null, related_source_id: 2 }), '待核对')
   assert.equal(reviewJudgment(row('速率', '速率 ≥2 μm/min', 'NE550 实测 2000 nm/min', '≥2 μm/min', '2000 nm/min')), '已有达标证据')
-  rate.evidence!.quote = 'NE550 实测 2000 nm/min'
-  const partial = parseTechnicalReview(value, request.sources)
-  assert.equal(partial.requirements[0].evidence, null)
-  assert.equal(partial.requirements[0].related_source_id, 2)
-  assert.equal(reviewJudgment(partial.requirements[0]), '待核对')
-  assert.equal(partial.needs_clarification, true)
 })
 
 test('a range endpoint, WIW/WTW mismatch or missing threshold remains unresolved', () => {
@@ -76,35 +58,6 @@ test('a range endpoint, WIW/WTW mismatch or missing threshold remains unresolved
   assert.equal(reviewJudgment(row('均匀性', 'WIW ≤2%', 'NE550 WIW ±4.04%', '≤2%', '±4.04%')), '现有实测未达标')
   assert.equal(reviewJudgment(row('均匀性', '片内均匀性 5%', 'NE550 WIW ±3%', '5%', '±3%')), '待验证')
   assert.equal(reviewJudgment({ label: '掩膜', source_id: 1, quote: 'Cr+Ni' }), '缺资料')
-})
-
-test('a capability RFQ cannot become a customer requirement or clarification question', () => {
-  const lead = '金属➕酸化物➕DEGASのエッチング'
-  const rfq = 'Temperature Uniformly Range<=20℃ TC wafer，17 points'
-  const { request } = prepareReview(
-    { company: '', text: lead },
-    [{ knowledge_id: 'doc', content: rfq }],
-  )
-  const input = reviewModelInput(request)
-  assert.deepEqual(input.requirement_sources.map(source => source.id), [1])
-  assert.deepEqual(input.capability_sources.map(source => source.id), [2])
-  const mixed = parseTechnicalReview({
-    requirements: [
-      { label: '微显示刻蚀', source_id: 1, quote: lead, evidence: null },
-      { label: 'Degas 温度均匀性', source_id: 2, quote: rfq, evidence: null },
-    ],
-    questions: ['Degas 温度是不是 ≤20℃？'],
-  }, request.sources)
-  assert.equal(mixed.needs_clarification, true)
-  assert.deepEqual(mixed.requirements.map(item => item.quote), [lead])
-  assert.equal(mixed.questions.length, 2)
-  assert.doesNotMatch(mixed.questions.join(' '), /20℃/)
-})
-
-test('a review can request clarification when there are no grounded requirements', () => {
-  const review = parseTechnicalReview({ requirements: [], questions: [] }, [])
-  assert.equal(review.needs_clarification, true)
-  assert.equal(review.questions.length, 2)
 })
 
 test('the archive exposes only saved demand entries, including entries awaiting clarification', () => {
@@ -125,7 +78,7 @@ test('a vague saved scope stays blocked even when the linked report includes ano
   const [vague, specific] = reviewTopics(archive)
   assert.match(reviewBlocker(vague), /可对照的技术指标/)
   assert.equal(reviewBlocker(specific), '')
-  assert.equal(reviewSearchQuery(specific), '蓝宝石刻蚀 刻蚀深度 ≥70 μm')
+  assert.equal(reviewDemandText(specific), '蓝宝石刻蚀\n刻蚀深度 ≥70 μm')
   const [unsupported] = reviewTopics({ ...archive, demands: [archive.demands[1]], leads: [
     { ...archive.leads[0], notes: '客户拟安排技术交流。' },
   ] })
@@ -192,59 +145,4 @@ test('refractive index requires the same material and wavelength for a unitless 
   assert.equal(reviewJudgment({ ...demand, evidence: otherEvidence }), '待验证')
   assert.match(reviewContextIssue({ ...demand, evidence: otherEvidence }), /测量口径/)
   assert.equal(reviewJudgment({ ...demand, context: { ...scope, measurement: '椭偏' } }), '待验证')
-})
-
-test('context cannot borrow from another quote or extract Si out of SiO2', () => {
-  const quote = 'SiO2 膜厚均匀性要求 ≤2%'
-  const { request } = prepareReview({ company: '', text: quote }, [])
-  const result = parseTechnicalReview({
-    requirements: [{ source_id: 1, label: '膜厚均匀性', quote, context: { material: 'Si', process: '溅射', metric: '膜厚均匀性' } }],
-    questions: [],
-  }, request.sources)
-  assert.deepEqual(result.requirements[0].context, { metric: '膜厚均匀性' })
-  assert.equal(result.needs_clarification, true)
-})
-
-test('a compatibility response truncated after the requirements retains only verifiable customer rows', () => {
-  const text = '客户关注InP光电子器件ICP刻蚀工艺。重点需求：侧壁垂直度≥90°、片内均一性≤2%、刻蚀速率≥2.0 μm/min。'
-  const { request } = prepareReview({ company: '', text }, [
-    { knowledge_id: 'original', content: '材料 InP，机台 NE550；实测刻蚀速率 1762 nm/min。' },
-  ])
-  const quotes = ['侧壁垂直度≥90°', '片内均一性≤2%', '刻蚀速率≥2.0 μm/min']
-  const rows = quotes.map(quote => ({ source_id: 1, label: quote, quote, evidence: {
-    source_id: 2, model: 'NE550', conditions: '摘录', quote: '材料 InP...NE550...1762 nm/min',
-  } }))
-  const partial = `{"requirements":${JSON.stringify(rows)},"questions":["未完`
-  const result = parseTechnicalReview(decodeTechnicalReviewOutput(partial), request.sources)
-  assert.equal(result.partial_response, true)
-  assert.deepEqual(result.requirements.map(row => row.quote), quotes)
-  assert.ok(result.requirements.every(row => row.evidence === null && row.related_source_id === 2))
-  assert.doesNotMatch(result.questions.join(' '), /未完|1762/)
-})
-
-test('a truncated requirement never becomes a recovered row', () => {
-  const complete = { source_id: 1, label: '侧壁', quote: '侧壁≥90°（记号 ] }）' }
-  const output = `{"requirements":[${JSON.stringify(complete)},{"source_id":2,"quote":"不完整`
-  const recovered = decodeTechnicalReviewOutput(output)
-  assert.deepEqual(recovered, { requirements: [complete], questions: [], needs_clarification: true, partial_response: true })
-  assert.throws(() => decodeTechnicalReviewOutput('{"requirements":[{"quote":"不完整'))
-})
-
-test('only retrieved capability IDs may survive a failed citation as a reference', () => {
-  const { request } = prepareReview({ company: '', text: '侧壁≥90°' }, [
-    { knowledge_id: 'reference', content: 'NE550 侧壁：70～90˚' },
-  ])
-  const parse = (source_id: number) => parseTechnicalReview({
-    requirements: [{
-      label: '侧壁', source_id: 1, quote: '侧壁≥90°',
-      evidence: { source_id, quote: 'SideWall Angle: 70～90˚', model: 'NE550', conditions: '未经核对' },
-    }],
-    questions: [],
-  }, request.sources).requirements[0]
-
-  assert.equal(parse(2).related_source_id, 2)
-  assert.equal(reviewJudgment(parse(2)), '待核对')
-  assert.equal(parse(1).related_source_id, undefined)
-  assert.equal(parse(99).related_source_id, undefined)
-  assert.equal(reviewJudgment(parse(99)), '缺资料')
 })

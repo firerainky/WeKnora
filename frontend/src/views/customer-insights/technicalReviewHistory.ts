@@ -1,7 +1,7 @@
 import type { AgentResult } from './agentReview'
 import { get, getDown, post } from '@/utils/request'
 import { archivePath, type ArchiveSnapshot } from './customerArchive'
-import type { ReviewReference, ReviewRequest, TechnicalReview } from './customerTechnicalReview'
+import type { ReviewReference, TechnicalReview } from './customerTechnicalReview'
 import type { EtchingWorkbookCase } from './etchingWorkbookReview'
 import type { ProcessKind } from './processComparison'
 import type { ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
@@ -24,7 +24,7 @@ export type ReviewHistoryOutcome =
 
 export type ReviewArchiveSource = Pick<ArchiveSnapshot, 'files' | 'leadFileId'>
 export type ReviewHistorySummary = Omit<ReviewSubject, 'demand'> & {
-  kind: ReviewRequest['input_kind']
+  kind: ReviewHistoryInput['kind']
   customerKey: string | null
   id: string
   createdAt: string

@@ -153,3 +153,111 @@ test('chamber identifiers without a model do not create a device assessment', ()
   assert.deepEqual(parsed.report.device_assessments, [])
   assert.equal(parsed.report.metrics.length, 8)
 })
+
+test('same process, same model family, opposite measured outcomes remain separate in one source', () => {
+  // Synthetic measurements, deliberately sharing a document and a model prefix.
+  const report = structuredClone(example)
+  const metric = report.metrics[2]
+  report.metrics = [metric]
+  report.questions = []
+  metric.status = 'conflicting'
+  const first = metric.comparisons[0]
+  const template = report.device_assessments[0]
+  const setup = report.cases[0]
+  const sources = [{ id: 'both', knowledge_id: 'sheet', content: '' }]
+  const data = [
+    { model: 'NE550', rate: 1762, status: 'not_met', assessment: 'gap' },
+    { model: 'NE550EX', rate: 2050, status: 'met', assessment: 'demonstrated' },
+  ]
+  report.cases = []
+  report.device_assessments = []
+  metric.comparisons = []
+  for (const { model, rate, status, assessment } of data) {
+    const quote = model + ' InP ICP 刻蚀，刻蚀速率 ' + rate + ' nm/min'
+    sources[0].content += quote + '\n'
+    const citations = [{ chunk_id: 'both', kind: 'text', quote }]
+    const id = 'C' + rate
+    const comparison = 'E' + rate
+    report.cases.push({ ...setup, id, model, process: 'ICP 刻蚀', conditions: [], citations })
+    metric.comparisons.push({ ...first, id: comparison, case_id: id, comparability: 'comparable',
+      numeric_relation: status === 'met' ? 'within' : 'outside', citations: structuredClone(citations),
+      observed: { ...first.observed!, value: rate, raw: rate + ' nm/min' } })
+    report.device_assessments.push({ ...template, model, case_ids: [id], assessment,
+      joint_case_ids: status === 'met' ? [id] : [],
+      metric_results: [{ metric_id: metric.id, comparison_ids: [comparison], status }] })
+  }
+  const verify = () => parseAgentReview(JSON.stringify(report), demand, sources).report
+  assert.deepEqual(verify().device_assessments.map(d => d.assessment), ['gap', 'demonstrated'])
+  metric.comparisons[1].citations[0].quote = '刻蚀速率 2050 nm/min'
+  assert.throws(verify, /型号与实测/)
+  metric.comparisons[1].citations[0].quote = sources[0].content.trim()
+  assert.throws(verify, /型号与实测/)
+})
+
+test('restores the exact PDF excerpt when whitespace changes, but never a changed value', () => {
+  const sources = refs.map(ref => ({ ...ref, content: ref.content.replace('刻蚀速率 1762', '刻蚀速率  \n1762') }))
+  const verify = () => parseAgentReview(JSON.stringify(example), demand, sources)
+  assert.equal(verify().report.metrics[2].comparisons[0].citations[0].quote, '刻蚀速率  \n1762 nm/min')
+  for (const ref of sources) ref.content = ref.content.replace('1762 nm/min', '1763 nm/min')
+  assert.throws(verify, /无法核对引用/)
+})
+
+test('combines wafer size and sample type without ignoring a different diameter', () => {
+  const report = structuredClone(example)
+  const m = report.metrics[2]
+  report.scopes[0].conditions = ['6 英寸晶圆']
+  Object.assign(report.cases[0], { process: 'ICP 刻蚀', conditions: ['尺寸字段 6inch', '样品类型 wafer'] })
+  m.comparisons[0].comparability = 'comparable'
+  m.status = 'not_met'
+  const device = report.device_assessments[0]
+  device.metric_results[2].status = 'not_met'
+  device.assessment = 'gap'
+  assert.equal(parse(report).report.metrics[2].status, 'not_met')
+  report.scopes[0].conditions = ['8 英寸晶圆']
+  assert.equal(parse(report).report.metrics[2].status, 'verify')
+})
+
+test('a placeholder with no measured value does not count as device evidence', () => {
+  const report = structuredClone(example)
+  const m = report.metrics[2]
+  const c = m.comparisons[0]
+  const result = report.device_assessments[0].metric_results[2]
+  result.status = m.status = 'no_evidence'
+  assert.throws(() => parse(report))
+  Object.assign(c, { observed: null, numeric_relation: 'not_applicable' })
+  const parsed = parse(report).report
+  assert.deepEqual(parsed.metrics[2].comparisons, [])
+  assert.deepEqual(parsed.device_assessments[0].metric_results[2].comparison_ids, [])
+})
+
+test('only an explicitly requested model may have no cases and it can never pass', () => {
+  const report = structuredClone(example)
+  const missing = {
+    ...report.device_assessments[0], case_ids: [], model: 'NE-550EX', assessment: 'insufficient_evidence',
+    metric_results: report.metrics.map(m => ({ metric_id: m.id, comparison_ids: [], status: 'no_evidence' })),
+  }
+  report.device_assessments.push(missing)
+  const verify = () => parseAgentReview(JSON.stringify(report), demand + '，对比 NE-550EX', refs)
+  assert.throws(() => parse(report), /型号必须来自/)
+  assert.equal(verify().report.device_assessments[1].assessment, 'insufficient_evidence')
+  missing.assessment = 'needs_validation'
+  assert.throws(verify)
+})
+
+test('unnamed literature alongside a real model remains visible only in the overall report', () => {
+  const report = structuredClone(example)
+  const sample = structuredClone(report.cases[0])
+  Object.assign(sample, { id: 'literature', model: null })
+  report.cases.push(sample)
+  const anonymous = structuredClone(report.device_assessments[0])
+  Object.assign(anonymous, { model: null, case_ids: [sample.id] })
+  report.device_assessments.push(anonymous)
+  const metric = report.metrics[2]
+  const c = structuredClone(metric.comparisons[0])
+  Object.assign(c, { id: 'literature-rate', case_id: sample.id, comparability: 'partial', numeric_relation: 'overlap' })
+  metric.comparisons.push(c)
+  const result = parse(report).report
+  assert.deepEqual(result.device_assessments.map(d => d.model), ['NE550'])
+  assert.equal(result.metrics[2].comparisons[1].numeric_relation, 'outside')
+  assert.equal(result.metrics[2].status, 'verify')
+})

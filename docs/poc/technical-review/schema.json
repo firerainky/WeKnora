@@ -767,7 +767,7 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1,
+          "description": "仅当需求明确指定型号而无对应案例时可为空，此时所有指标均须为 no_evidence。",
           "uniqueItems": true
         },
         "metric_results": {
@@ -801,6 +801,15 @@
           "minLength": 1
         }
       },
+      "allOf": [{
+        "if": { "properties": { "case_ids": { "maxItems": 0 } } },
+        "then": {
+          "properties": {
+            "assessment": { "const": "insufficient_evidence" },
+            "metric_results": { "items": { "properties": { "status": { "const": "no_evidence" } } } }
+          }
+        }
+      }],
       "if": {
         "properties": {
           "assessment": {
