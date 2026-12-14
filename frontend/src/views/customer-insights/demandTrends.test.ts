@@ -97,3 +97,28 @@ test('use all project requirements for grading, never supplier figures or other 
   assert.equal(rows[0].technical.grade, 'T3')
   assert.equal(inLayer(rows, 'purchase').length, 0)
 })
+
+test('validation establishes a concrete task independently of customer attribution', () => {
+  const task = '客户使用溶液腐蚀方法，进行注入层的剥离。'
+  function row(customerId: string | null, validation: string[]) {
+    const item = {
+      ...follow1,
+      quote: '注入机方案交流',
+      report: { model: '注入机', application: '', requirements: [], validation, commercial: [], context: [], copies: [] },
+    }
+    return layerRows({ demands: [{ id: 'x', customerId, customer: '', needsReview: !customerId, observations: [item] }] })
+  }
+  const unknown = row(null, [task])
+  assert.deepEqual(unknown[0].technical, row('A', [task])[0].technical)
+  assert.equal(unknown[0].technical.grade, 'T2')
+  assert.equal(unknown[0].technical.quote, task)
+  assert.equal(inLayer(unknown, 'technical').length, 1)
+  assert.equal(inLayer(unknown, 'market').length, 0)
+  assert.equal(customers(unknown), 0)
+  for (const text of ['后续讨论打样', '取消设备打样', '收到RFQ后再启动论证', '客户组会后再跟进']) {
+    assert.equal(row(null, [text])[0].technical.grade, 'T1')
+  }
+  for (const text of ['打样结果显示均匀性为2%', '推进GaN溅射设备打样工作', '正在制作试验用遮断板，计划验证']) {
+    assert.equal(row(null, [text])[0].technical.grade, 'T2')
+  }
+})

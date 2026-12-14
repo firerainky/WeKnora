@@ -4,6 +4,13 @@ import type { TrendObservation, TrendSource } from './demandTrends'
 const props = defineProps<{ item: TrendObservation; preview?: boolean }>()
 const emit = defineEmits<{ source: [source: TrendSource] }>()
 const report = computed(() => props.item.report)
+const buyer = computed(() => {
+  const p = props.item.parties
+  if (!p) return ''
+  if (p.issue === '买方未具名') return '另有采购方，名称待核'
+  const key = (v: string) => v.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+  return key(p.buyer) === key(p.subject) ? '' : p.buyer
+})
 const sections = computed(() => {
   const r = report.value
   if (!r) return []
@@ -36,12 +43,16 @@ const showQuote = computed(() => !sections.value.some((s) => s.quotes.includes(p
     <dl v-if="item.parties">
       <dt>客户主体</dt>
       <dd>{{ item.parties.subject || '未明确' }}</dd>
-      <dt>下属组织</dt>
-      <dd>{{ item.parties.unit || '未明确' }}</dd>
+      <template v-if="item.parties.unit">
+        <dt>下属组织</dt>
+        <dd>{{ item.parties.unit }}</dd>
+      </template>
       <dt>联系人</dt>
       <dd>{{ item.parties.contact || '未明确' }}</dd>
-      <dt>实际采购方</dt>
-      <dd>{{ item.parties.buyer || '未明确' }}</dd>
+      <template v-if="buyer">
+        <dt>实际采购方</dt>
+        <dd>{{ buyer }}</dd>
+      </template>
       <template v-if="item.parties.evidence && item.parties.evidence !== item.quote"
         ><dt>身份依据</dt>
         <dd>{{ item.parties.evidence }}</dd></template

@@ -39,7 +39,7 @@ export function purchaseEvidence(quote: string) {
 
 function entry(item: TrendObservation) {
   const report = item.report
-  const technical = classifyTechnical(report?.requirements.length ? report.requirements : [item.quote])
+  const technical = classifyTechnical(report?.requirements.length ? report.requirements : [item.quote], report?.validation)
   const purchase = purchaseEvidence(report ? report.commercial.join('。') : item.quote)
   return { item, technical, purchase }
 }

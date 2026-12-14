@@ -43,7 +43,19 @@ function target(line: string) {
   )
 }
 
-export function classifyTechnical(evidence: string[]) {
+// A test task can establish T2. Test results alone cannot set a T3 acceptance target.
+function concreteValidation(quote: string) {
+  return quote.normalize('NFKC').split(/[。；;\n]/).some((line) => {
+    if (/取消|无需|暂不|未开展|没有打样|不打样|尚无|仅咨询|仅预约/.test(line)) return false
+    return (
+      /打样结果显示|打样.{0,16}(?:未达|不符|不及)|(?:推进|开展|进行|完成).{0,16}(?:设备|工艺|薄膜|基板|样品)打样/.test(line) ||
+      /(?:试验用|测试用|验证用).{1,22}(?:验证|测试|上机)/.test(line) ||
+      /(?:使用|采用|通过).{1,20}(?:腐蚀|刻蚀|溅射|沉积|剥离|注入).{0,20}(?:剥离|成膜|去除|加工|制备)/.test(line)
+    )
+  })
+}
+
+export function classifyTechnical(evidence: string[], validation: string[] = []) {
   const lines = evidence
     .flatMap((quote) => quote.split(/[。；;\n]/).map((part) => ({ quote, text: part.normalize('NFKC').trim() })))
     .filter((x) => x.text)
@@ -69,6 +81,8 @@ export function classifyTechnical(evidence: string[]) {
           /改善|提升|降低|减少|抑制|改进|优化|解决|問題|问题|要求|目标/.test(l.text))),
   )
   if (problem) return result('T2', '具体任务、配置或技术问题', problem.quote)
+  const task = validation.find(concreteValidation)
+  if (task) return result('T2', '有具体工艺或设备验证任务', task)
   const admin = lines.find((l) => administrative.test(l.text))
   if (
     !lines.length ||
