@@ -5,6 +5,7 @@ export interface SemiconLead {
   sheet: string
   row: number
   company: string
+  registeredContact?: string
   date: string
   products: string[]
   field: string
@@ -14,6 +15,7 @@ export interface SemiconLead {
 
 const headers = {
   company: '会社名',
+  registeredContact: '客先名',
   date: '日付',
   products: '製品別',
   field: '分野',
@@ -29,7 +31,7 @@ function normalizeHeader(value: string) {
   return normalizeCompany(value).replace(/^\d+[.、]/, '')
 }
 
-export function readSemiconLeads(buffer: ArrayBuffer): SemiconLead[] {
+export function readSemiconLeads(buffer: ArrayBuffer, includeContact = false): SemiconLead[] {
   const book = XLSX.read(buffer, { type: 'array' })
   const sheets = book.Sheets['合并'] ? ['合并'] : book.SheetNames
   const leads: SemiconLead[] = []
@@ -68,6 +70,7 @@ export function readSemiconLeads(buffer: ArrayBuffer): SemiconLead[] {
         sheet,
         row,
         company,
+        ...(includeContact && read('registeredContact') ? { registeredContact: read('registeredContact') } : {}),
         date: read('date'),
         products: [...new Set(read('products').split(/[,，、;；\n]+/).map(value => value.trim()).filter(Boolean))],
         field: read('field'),

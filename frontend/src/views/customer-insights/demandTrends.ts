@@ -11,7 +11,17 @@ export type TrendSource = {
 }
 
 export type TrendLabel = { name: string; role: string; status: 'required' | 'option' }
+export type TrendParties = {
+  subject: string
+  unit: string
+  contact: string
+  buyer: string
+  evidence: string
+  issue: string
+}
+
 export type TrendObservation = {
+  parties?: TrendParties
   id: string
   source: TrendSource
   quote: string

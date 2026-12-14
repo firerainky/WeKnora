@@ -7,6 +7,7 @@ export interface SalesReport {
   sheet: string
   row: number
   company: string
+  attendees?: string
   endCustomer: string
   activityDate: string
   reportDate: string
@@ -22,6 +23,7 @@ export interface SalesReport {
 
 const columns = {
   company: ['客户名称', '客戶名稱'],
+  attendees: ['面会者', '面會者', '客户参会人'],
   endCustomer: ['最终客户', '最終客戶'],
   activityDate: ['開始時間', '开始时间'],
   reportDate: ['汇报日期', '彙報日期'],
@@ -47,7 +49,7 @@ function reportDate(value: unknown, date1904: boolean) {
   return match ? [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')].join('-') : ''
 }
 
-export function readSalesReports(buffer: ArrayBuffer, documentId: string): SalesReport[] {
+export function readSalesReports(buffer: ArrayBuffer, documentId: string, includeAttendees = false): SalesReport[] {
   const workbook = XLSX.read(buffer, { type: 'array' })
   const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904)
   const reports: SalesReport[] = []
@@ -85,6 +87,7 @@ export function readSalesReports(buffer: ArrayBuffer, documentId: string): Sales
         sheet,
         row,
         company,
+        ...(includeAttendees && read('attendees') ? { attendees: read('attendees') } : {}),
         endCustomer: read('endCustomer'),
         activityDate: reportDate(cells[indexes.activityDate], date1904),
         reportDate: reportDate(cells[indexes.reportDate], date1904),

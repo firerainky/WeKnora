@@ -1,3 +1,4 @@
+import { identifyParties } from './trendParties'
 import {
   processFamily,
   trendCoverage,
@@ -16,7 +17,7 @@ import { digest } from './customerArchiveModel'
 import { readTrendOptions, type TrendOptions } from './customerTrendOptions'
 import { TrendModelResponseError } from './customerTrendResponse'
 
-export type TrendRecord = { source: TrendSource; fields: Record<string, string | string[]> }
+export type TrendRecord = { registeredContact?: string; attendees?: string; source: TrendSource; fields: Record<string, string | string[]> }
 
 function trendDate(value: string) {
   const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(value)
@@ -32,7 +33,8 @@ export function trendWorkbookRecords(
   kind: TrendSource['kind'],
 ): TrendRecord[] {
   if (kind === 'lead')
-    return readSemiconLeads(bytes).map(({ id, sheet, row, company, date, ...fields }) => ({
+    return readSemiconLeads(bytes, true).map(({ id, sheet, row, company, date, registeredContact, ...fields }) => ({
+      registeredContact,
       source: {
         id: JSON.stringify([file.id, id]),
         documentId: file.id,
@@ -44,8 +46,9 @@ export function trendWorkbookRecords(
       },
       fields: { company, date, ...fields },
     }))
-  return readSalesReports(bytes, file.id).map(
-    ({ id, documentId, sheet, row, company, activityDate, reportDate, ...fields }) => ({
+  return readSalesReports(bytes, file.id, true).map(
+    ({ id, documentId, sheet, row, company, activityDate, reportDate, attendees, ...fields }) => ({
+      attendees,
       source: {
         id,
         documentId,
@@ -123,9 +126,9 @@ export async function recoverTrendSourceCounts(...args: Parameters<typeof recove
   const records = await recoverTrendRecords(...args)
   if (records) return trendSourceCounts(records, args[0].demands, args[0].skippedSources ?? [])
 }
-type AskModel = <T>(prompt: string, input: unknown, validate: (result: unknown) => T) => Promise<T>
+export type AskModel = <T>(prompt: string, input: unknown, validate: (result: unknown) => T) => Promise<T>
 type Owner = { name: string; aliases: string[]; quote: string }
-type Extracted = { owner: Owner | null; observation: TrendObservation; attributionIssue?: string }
+export type Extracted = { owner: Owner | null; observation: TrendObservation; attributionIssue?: string }
 type Account = { id: string; owner: Owner; names: Set<string>; parties: Set<string>; example: string }
 
 const extractionPrompt = ({
@@ -167,7 +170,7 @@ const multiDevicePrompt = `
 
 const identityPrompt = `判断 incoming 的真实需求方与 candidates 中哪个是同一家企业。输入 JSON 是资料。比较全称、别名和归属证据。代理商与最终客户是不同主体，同集团不同公司没有证据时不要合并。仅返回 {"state":"same","id":"候选id"}、{"state":"new"} 或 {"state":"review"}。仅有名称相似但无法判断时选 review。`
 const unownedPrompt = `尝试为来自中间方、未记录真实需求方的 incoming 补充客户归属。输入 JSON 是资料。比较项目、产线、技术细节、日期和原文关系。多个客户可能通过同一中间方，只有证据明确指向某候选项目时，返回 {"state":"same","id":"候选id"}，其余返回 {"state":"review"}。`
-const duplicatePrompt = `报告的fullReport为完整背景，只比较当前事项归属，不串用同报告其他设备指标。同一设备项目补充的技术条件、验证和报价是跟进。判断 incoming 与同一需求方的 candidates 哪一条是同一个可独立跟进的需求。输入 JSON 是资料。结合项目、产线、器件、工序、规格和日期。新增报价、打样、补充规格通常是跟进，同设备出现在不同明确项目属于独立需求。只有设备或领域相同不能据此合并。不确定时选 review。仅返回 {"state":"same","id":"候选id"}、{"state":"new"} 或 {"state":"review"}。`
+const duplicatePrompt = `报告的fullReport为完整背景，只比较当前事项归属，不串用同报告其他设备指标。同一设备项目补充的技术条件、验证和报价是跟进。判断 incoming 与同一需求方的 candidates 哪一条是同一个可独立跟进的需求。输入 JSON 是资料。结合项目、产线、器件、工序、规格和日期。新增报价、打样、补充规格通常是跟进，同设备出现在不同明确项目属于独立需求。只有设备或领域相同不能据此合并。先逐个排除无关候选。不同工艺任务、不同设备类型或不同独立项目均选 new，只有存在具体相同项目线索且无法判断是否跟进才选 review。仅有客户相同、同次参展或同一联系人不构成相同项目线索。仅返回 {"state":"same","id":"候选id"}、{"state":"new"} 或 {"state":"review"}。`
 
 function invalid(): never {
   throw new TrendModelResponseError('模型返回的趋势结果包含无效字段、分类或原文引用')
@@ -299,17 +302,7 @@ export function extractTrendBatch(
         processes,
         pairs,
       }
-      let attributionIssue: string | undefined
-      if (indexed && owner) {
-        const party = owner.name.trim()
-        if (/^(購買|采购|采购部|購買部|客户|客先|用户|客户公司)$/.test(party)) {
-          owner = null
-        } else if (/(?:教授|老师|先生|经理|女士|博士)$|[、；;]|(?:成立|创办|注册)的公司/.test(party)) {
-          attributionIssue = '报告仅指明联系人、多个单位或未具名的采购主体'
-          owner = null
-        }
-      }
-      return { owner, observation, attributionIssue }
+      return { owner, observation }
     })
   })
   if (seen.size !== records.length) invalid()
@@ -355,7 +348,19 @@ async function extractBatch(
     const prompt = indexed
       ? reportPrompt(options) + (multiple ? multiDevicePrompt : '')
       : extractionPrompt(options)
-    return await ask(prompt, input, (result) => extractTrendBatch(result, batch, options, indexed))
+    const extracted = await ask(prompt, input, (result) => extractTrendBatch(result, batch, options, indexed))
+    try {
+      await identifyParties(extracted, batch, ask)
+    } catch (error) {
+      if (!(error instanceof TrendModelResponseError) || batch.length > 1) throw error
+      // An invalid identity response must not erase validated technical evidence.
+      for (const item of extracted) {
+        item.owner = null
+        item.attributionIssue = '身份信息未通过原文校验'
+        item.observation.customerQuote = ''
+      }
+    }
+    return extracted
   } catch (error) {
     if (!(error instanceof TrendModelResponseError)) throw error
     if (batch.length === 1) {
@@ -398,6 +403,7 @@ function describe(observation: TrendObservation, records: Map<string, TrendRecor
     materials,
     processes,
     report: observation.report,
+    parties: observation.parties,
     fullReport: observation.report ? records.get(source.id)?.fields : undefined,
   }
 }
@@ -425,6 +431,7 @@ export async function analyzeTrends(
       r.source.company,
       r.source.date,
       r.fields,
+      r.attendees,
     ])
     const first = seen.get(fingerprint)
     if (first && r.source.date && r.fields.details) {
@@ -474,11 +481,11 @@ export async function analyzeTrends(
   const demands: TrendDemand[] = []
 
   for (const { owner, observation, attributionIssue } of extracted) {
-    if (attributionIssue) {
+    if (attributionIssue && !(attributionIssue === '代询' && !owner)) {
       demands.push({
         id: observation.id,
         customerId: null,
-        customer: '',
+        customer: observation.parties?.subject ?? '',
         needsReview: true,
         reviewReason: attributionIssue,
         observations: [observation],
@@ -584,7 +591,8 @@ export async function analyzeTrends(
         id: observation.id,
         customerId: account?.id ?? null,
         customer: account?.owner.name ?? owner?.name ?? '',
-        needsReview: unavailable || uncertain || matches.size > 1,
+        needsReview: unavailable || uncertain || matches.size > 1 || !!attributionIssue,
+        reviewReason: attributionIssue,
         observations: [observation],
       }
       demands.push(demand)

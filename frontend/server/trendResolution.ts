@@ -118,6 +118,7 @@ export function resolveTrendReview(snapshot: TrendSnapshot, records: TrendRecord
         r.source.documentId,
         r.source.sheet,
         r.fields,
+        r.attendees,
         o.quote,
         o.title,
         o.stage,

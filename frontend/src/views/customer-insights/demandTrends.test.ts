@@ -36,7 +36,7 @@ test('merges process aliases and specificity at the parent level without double-
   assert.deepEqual(rankTrends([demand], 'report', 'processes', '2026-03'), [])
 })
 
-test('layers count unique customers and keep technical evidence independent of procurement', () => {
+test('unresolved subjects retain market and technical demand but do not count as customers or purchases', () => {
   const demand: TrendDemand = {
     id: 'one',
     customerId: 'A',
@@ -49,12 +49,15 @@ test('layers count unique customers and keep technical evidence independent of p
     ],
   }
   const rows = layerRows({
-    demands: [demand, { ...demand, needsReview: true }, { ...demand, customerId: null }],
+    demands: [demand, { ...demand, needsReview: true }, { ...demand, id: 'other', customerId: null, needsReview: true }],
   } as TrendSnapshot)
-  assert.equal(rows.length, 3)
+  assert.equal(rows.length, 6)
   assert.equal(inLayer(rows, 'market').length, 0)
   assert.equal(inLayer(rows.slice(0, 1), 'market').length, 1)
-  assert.equal(inLayer(rows, 'technical').length, 2)
+  assert.equal(inLayer(rows, 'technical').length, 4)
+  assert.equal(directions(rows, 'processes', 'technical')[0].count, 2)
+  assert.equal(inLayer(rows.slice(3, 4), 'market').length, 1)
+  assert.equal(customers(rows.slice(3)), 0)
   assert.equal(customers(inLayer(rows, 'technical')), 1)
   assert.equal(inLayer(rows, 'purchase').length, 1)
   assert.equal(directions(rows, 'processes')[0].count, 1)

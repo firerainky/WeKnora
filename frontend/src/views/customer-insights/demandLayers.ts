@@ -45,7 +45,7 @@ function entry(item: TrendObservation) {
 }
 export function layerRows(snapshot: Pick<TrendSnapshot, 'demands'>) {
   return snapshot.demands.flatMap((d) => {
-    if (d.needsReview || !d.customerId) return []
+    if (d.needsReview && d.customerId) return []
     const customerId = d.customerId
     return d.observations
       .filter(
@@ -56,7 +56,13 @@ export function layerRows(snapshot: Pick<TrendSnapshot, 'demands'>) {
           ),
       )
       .map(entry)
-      .map((x) => ({ ...x, customerId, customer: d.customer, demandId: d.id }))
+      .map((x) => ({
+        ...x,
+        purchase: customerId && !x.item.parties?.issue ? x.purchase : '',
+        customerId,
+        customer: d.customer || x.item.parties?.subject || '主体未明确',
+        demandId: d.id,
+      }))
   })
 }
 export type LayerRow = ReturnType<typeof layerRows>[number]
@@ -68,9 +74,12 @@ export function inLayer(rows: LayerRow[], key: Layer) {
   return rows.filter((r) => r.technical.grade === 'T1' && !stronger.has(r.demandId))
 }
 export function customers(rows: LayerRow[]) {
-  return new Set(rows.map((r) => r.customerId)).size
+  return new Set(rows.map((r) => r.customerId).filter(Boolean)).size
 }
-export function directions(rows: LayerRow[], dim: TrendDimension) {
+export function countLayer(rows: LayerRow[], layer: Layer) {
+  return layer === 'purchase' ? customers(rows) : new Set(rows.map((r) => r.demandId)).size
+}
+export function directions(rows: LayerRow[], dim: TrendDimension, layer: Layer = 'purchase') {
   const groups = new Map<string, { label: string; rows: Set<LayerRow> }>()
   for (const row of rows) {
     for (const label of observationLabels(row.item, dim)) {
@@ -81,6 +90,6 @@ export function directions(rows: LayerRow[], dim: TrendDimension) {
     }
   }
   return [...groups.values()]
-    .map(({ label, rows }) => ({ label, rows: [...rows], count: customers([...rows]) }))
+    .map(({ label, rows }) => ({ label, rows: [...rows], count: countLayer([...rows], layer) }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh'))
 }

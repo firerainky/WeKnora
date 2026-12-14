@@ -50,6 +50,10 @@ test('uses cross-batch report evidence to resolve an earlier intermediary lead a
   let passes = 0
   const options = readTrendOptions()
   const demands = await analyzeTrends([lead, ...blank, report, followUp], async (prompt, input, validate) => {
+    if (prompt.startsWith('逐事项')) {
+      const { sources } = input as { sources: { kind: string }[] }
+      return validate([{ id: 'D1', ...(sources[0].kind === 'lead' ? { issue: '代询' } : { subject: '终端厂 A' }) }])
+    }
     if (Array.isArray(input)) {
       assert.ok(prompt.includes(JSON.stringify(options.productCategories)))
       assert.ok(prompt.includes(JSON.stringify(options.applicationCategories)))
@@ -101,7 +105,9 @@ test('accepts edited categories and rejects duplicate or reserved configuration 
 test('keeps unresolved attribution separate from confirmed demand', async () => {
   const lead = record('lead', 'lead', '', '代理商咨询 A 线种子层')
   const demands = await analyzeTrends([lead], async (_prompt, _input, validate) =>
-    validate([{ id: 'S1', items: [item(lead.fields.notes as string, false)] }]), async () => {}, async () => {})
+    _prompt.startsWith('逐事项')
+      ? validate([{ id: 'D1', issue: '代询' }])
+      : validate([{ id: 'S1', items: [item(lead.fields.notes as string, false)] }]), async () => {}, async () => {})
   assert.equal(demandStatus(demands[0], 'all'), 'review')
   assert.equal(demands[0].customerId, null)
 })
@@ -125,6 +131,7 @@ test('splits a rejected batch and validates every source before continuing', asy
   sources.push(record('third', 'lead', '', '一般咨询'))
   const sizes: number[] = []
   const demands = await analyzeTrends(sources, async (_prompt, input, validate) => {
+    if (_prompt.startsWith('逐事项')) return validate([{ id: 'D1', subject: '终端厂 A' }])
     assert.ok(Array.isArray(input))
     sizes.push(input.length)
     if (input.length > 1) throw new TrendModelResponseError('模型返回的 JSON 无法解析')
@@ -151,6 +158,7 @@ test('records unrecoverable source rows and keeps independently validated rows',
   const sources = [record('first', 'report', '', '终端厂 A 需要种子层'), record('second', 'lead', '', '展台介绍')]
   const skipped: string[] = []
   const demands = await analyzeTrends(sources, async (_prompt, input, validate) => {
+    if (_prompt.startsWith('逐事项')) return validate([{ id: 'D1', subject: '终端厂 A' }])
     assert.ok(Array.isArray(input))
     if (input.some(row => row.kind === 'lead')) throw new TrendModelResponseError('模型返回的 JSON 无法解析')
     return validate([{ id: 'S1', items: [reportItem()] }])
@@ -185,6 +193,7 @@ test('read a complete report once, preserve each device and its own evidence wit
   const result = await analyzeTrends(
     [source, duplicate],
     async (prompt, input, validate) => {
+      if (prompt.startsWith('逐事项')) return validate([{ id: 'D2', subject: '终端厂 A' }, { id: 'D1', subject: '终端厂 A' }])
       calls++
       assert.match(prompt, /完整营业报告/)
       assert.deepEqual(input, [{ id: 'S1', kind: 'report', segments }])
@@ -239,7 +248,7 @@ test('a person or an unnamed third-party buyer cannot be counted as a confirmed 
   const result = await analyzeTrends(
     [rec],
     async (_prompt, _input, validate) =>
-      validate([
+      _prompt.startsWith('逐事项') ? validate([{ id: 'D1', contact: '李教授', issue: '买方未具名' }]) : validate([
         {
           id: 'S1',
           items: [
@@ -253,4 +262,13 @@ test('a person or an unnamed third-party buyer cannot be counted as a confirmed 
   assert.equal(result[0].customerId, null)
   assert.ok(result[0].needsReview)
   assert.match(result[0].reviewReason!, /未具名/)
+})
+
+test('bad identity output holds attribution without discarding a technical task', async () => {
+  const report = record('r', 'report', '', '终端厂 A 需要种子层')
+  const result = await analyzeTrends([report], async (prompt, _, validate) =>
+    validate(prompt.startsWith('逐事项') ? [] : [{ id: 'S1', items: [reportItem()] }]), async () => {}, async () => {})
+  assert.equal(result[0].customerId, null)
+  assert.equal(result[0].observations[0].quote, report.fields.notes)
+  assert.match(result[0].reviewReason!, /校验/)
 })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import TrendEvidence from './TrendEvidence.vue'
 import { computed, ref, watch } from 'vue'
-import { customers, directions, inLayer, layerRows, layers, type Layer } from './demandLayers'
+import { countLayer, customers, directions, inLayer, layerRows, layers, type Layer } from './demandLayers'
 import {
   trendDimensions,
   type TrendDimension,
@@ -49,11 +49,11 @@ const history = computed(() =>
     const coverage = snapshot.value?.coverage?.find((c) => c.month === m)
     const missing =
       coverage && (source.value === 'all' ? coverage.report + coverage.lead : coverage[source.value]) === 0
-    return { m, count: missing ? null : customers(inLayer(period(m), layer.value)) }
+    return { m, count: missing ? null : countLayer(inLayer(period(m), layer.value), layer.value) }
   }),
 )
 const max = computed(() => Math.max(1, ...history.value.map((x) => x.count || 0)))
-const rank = computed(() => directions(active.value.rows, dimension.value))
+const rank = computed(() => directions(active.value.rows, dimension.value, layer.value))
 const filtered = computed(() => {
   const rows = rank.value.find((x) => x.label === selected.value)?.rows ?? active.value.rows
   const q = query.value.trim().toLowerCase()
@@ -61,6 +61,7 @@ const filtered = computed(() => {
     .filter((r) =>
       [
         r.customer,
+        ...Object.values(r.item.parties ?? {}),
         r.item.title,
         r.item.quote,
         ...(r.item.report
@@ -78,11 +79,19 @@ const filtered = computed(() => {
     )
     .sort((a, b) => b.item.source.date.localeCompare(a.item.source.date))
 })
+const unit = computed(() => (layer.value === 'purchase' ? '家' : '项'))
+const unresolvedCount = computed(() =>
+  countLayer(
+    filtered.value.filter((r) => !r.customerId),
+    layer.value,
+  ),
+)
 const groups = computed(() => {
   const map = new Map<string, typeof filtered.value>()
   for (const r of filtered.value) {
-    if (!map.has(r.customerId)) map.set(r.customerId, [])
-    map.get(r.customerId)!.push(r)
+    const id = layer.value === 'purchase' ? r.customerId! : r.demandId
+    if (!map.has(id)) map.set(id, [])
+    map.get(id)!.push(r)
   }
   return [...map.values()]
 })
@@ -93,13 +102,28 @@ function toggleReview(automatic: boolean) {
   reviewOpen.value = !reviewOpen.value || showAutomatic.value !== automatic
   showAutomatic.value = automatic
 }
+const countedIn = computed(() => {
+  const result = new Map<string, string>()
+  for (const key of ['market', 'technical'] as const) {
+    for (const row of inLayer(all.value, key)) {
+      if (!row.customerId) result.set(row.demandId, key === 'market' ? '已计入市场关注' : '已计入技术需求')
+    }
+  }
+  return result
+})
+const reviewLabels: Record<string, string> = {
+  主体不明: '无法确定由哪家机构提出需求',
+  代询: '代为咨询，尚未确认最终客户',
+  买方未具名: '另有采购方，原文未写明机构名称',
+  归属冲突: '来源对客户归属的描述不一致',
+}
 const auditRows = computed(() =>
   showAutomatic.value
     ? (snapshot.value?.automatic ?? [])
     : pending.value.map((demand) => ({
         demand,
-        action: demand.customerId ? '事项关联' : '客户归属',
-        reason: demand.reviewReason || '证据不足，需核对原文',
+        action: demand.customerId ? '事项关联' : demand.reviewReason === '买方未具名' ? '实际采购方' : '客户主体',
+        reason: reviewLabels[demand.reviewReason ?? ''] || demand.reviewReason || '证据不足，需核对原文',
       })),
 )
 const auditGroups = computed(() =>
@@ -139,7 +163,7 @@ watch(filtered, () => {
           :aria-expanded="reviewOpen && !showAutomatic"
           @click="toggleReview(false)"
         >
-          待核 {{ pending.length }} 项，未计入 {{ reviewOpen && !showAutomatic ? '−' : '+' }}
+          待核 {{ pending.length }} 项 {{ reviewOpen && !showAutomatic ? '−' : '+' }}
         </button>
         <button
           v-if="snapshot?.automatic?.length"
@@ -192,6 +216,7 @@ watch(filtered, () => {
           <details v-for="{ demand: d } in group.entries" :key="d.id">
             <summary>
               {{ d.customer || d.observations[0]?.source.company || '客户不详' }} · {{ d.observations[0]?.title }}
+              <small v-if="!showAutomatic"> · {{ countedIn.get(d.id) || '暂未计入' }}</small>
             </summary>
             <article v-for="o in d.observations" :key="o.id">
               <TrendEvidence :item="o" :preview="preview" @source="emit('source', $event)" />
@@ -203,14 +228,15 @@ watch(filtered, () => {
         <div class="tabs">
           <button v-for="t in tabs" :key="t.key" :aria-pressed="t.key === layer" @click="layer = t.key">
             <span>{{ t.label }}</span
-            ><strong>{{ customers(t.rows) }}<small> 家客户</small></strong
+            ><strong
+              >{{ countLayer(t.rows, t.key) }}<small> {{ t.key === 'purchase' ? '家客户' : '项' }}</small></strong
             ><small>{{ t.hint }}</small>
           </button>
         </div>
         <div class="graphs">
           <div class="plot">
             <div class="line">
-              <h3>每月涉及客户</h3>
+              <h3>每月{{ layer === 'purchase' ? '涉及客户' : '事项' }}</h3>
               <small>{{ history[0]?.m }} — {{ history.at(-1)?.m }}</small>
             </div>
             <div class="bars">
@@ -218,7 +244,7 @@ watch(filtered, () => {
                 v-for="x in history"
                 :key="x.m"
                 :disabled="x.count === null"
-                :aria-label="x.m + ' ' + (x.count === null ? '无来源资料' : x.count + ' 家客户')"
+                :aria-label="x.m + ' ' + (x.count === null ? '无来源资料' : x.count + unit)"
                 :aria-pressed="month === x.m"
                 :class="{ dim: month && month !== x.m }"
                 @click="month = month === x.m ? '' : x.m"
@@ -232,7 +258,9 @@ watch(filtered, () => {
           </div>
           <div class="plot">
             <div class="line">
-              <h3>关注方向 <small>家</small></h3>
+              <h3>
+                关注方向 <small>{{ unit }}</small>
+              </h3>
               <select v-model="dimension" aria-label="方向维度">
                 <option v-for="d in trendDimensions" :key="d.key" :value="d.key">{{ d.title }}</option>
               </select>
@@ -256,11 +284,21 @@ watch(filtered, () => {
       <section class="box list">
         <div class="line">
           <h3>
-            {{ active.label }} <small>{{ groups.length }} 家</small>
+            {{ active.label }}
+            <small>
+              {{ groups.length }} {{ unit }}
+              <template v-if="layer !== 'purchase'"> · 已识别 {{ customers(filtered) }} 家客户</template>
+              <template v-if="unresolvedCount"> · {{ unresolvedCount }} 项归属待核</template>
+            </small>
           </h3>
           <div class="tools">
             <button v-if="selected" class="clear" @click="selected = ''">{{ selected }} ×</button
-            ><input v-model="query" type="search" placeholder="搜索客户或需求" aria-label="搜索客户或需求" />
+            ><input
+              v-model="query"
+              type="search"
+              placeholder="客户、联系人或需求"
+              aria-label="搜索客户、联系人或需求"
+            />
           </div>
         </div>
         <div class="grid labels">
@@ -268,12 +306,12 @@ watch(filtered, () => {
         </div>
         <p v-if="!groups.length">
           {{
-            history.some((x) => x.m === month && x.count === null) ? '当月没有该来源的资料' : '没有符合条件的客户'
+            history.some((x) => x.m === month && x.count === null) ? '当月没有该来源的资料' : '没有符合条件的记录'
           }}
         </p>
-        <details v-for="rows in groups.slice(0, limit)" :key="layer + rows[0].customerId + month + source">
+        <details v-for="rows in groups.slice(0, limit)" :key="layer + rows[0].demandId + month + source">
           <summary class="grid">
-            <strong>{{ rows[0].customer }}</strong
+            <strong>{{ rows[0].customer }} <small v-if="!rows[0].customerId">归属待核</small></strong
             ><span
               >{{ rows[0].item.title }} <small v-if="rows.length > 1">等 {{ rows.length }} 条</small></span
             ><span class="tag">{{
@@ -289,21 +327,21 @@ watch(filtered, () => {
             <TrendEvidence :item="r.item" :preview="preview" @source="emit('source', $event)" />
           </article>
         </details>
-        <button v-if="limit < groups.length" class="link more" @click="limit += 20">查看更多客户</button>
+        <button v-if="limit < groups.length" class="link more" @click="limit += 20">查看更多</button>
       </section>
       <details class="note">
         <summary>
           统计口径与资料覆盖 · {{ new Date(snapshot.publishedAt).toLocaleDateString('zh-CN') }} 更新
         </summary>
         <p>
-          各层按所选期间内的客户去重。同一客户可能涉及多项需求，各层、各月不可相加。月份按活动日期，横线表示无来源资料。
+          市场关注和技术需求按事项去重，归属待核的事项照常计入。客户数和采购项目只统计已确认归属的客户。关联待核的事项暂不计入。同一客户可能涉及多项需求，各层、各月不可相加。月份按活动日期，横线表示无来源资料。
         </p>
         <p>
           展会按线索识别，营业报告按完整记录分析，指标、验证和商务进展归入对应设备需求。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。未识别不代表没有需求。
         </p>
         <p>
           全部资料中 {{ pending.length }} 项待核，{{ snapshot.skippedSources?.length || 0 }}
-          条资料待处理，均未计入。
+          条资料待处理。
         </p>
         <template v-if="!preview"
           ><button v-for="s in snapshot.skippedSources" :key="s.id" class="link" @click="emit('source', s)">
@@ -675,7 +713,7 @@ article p,
     max-width: 100%;
   }
   .tools input {
-    width: 124px;
+    width: 152px;
   }
   .list h3 {
     font-size: 14px;

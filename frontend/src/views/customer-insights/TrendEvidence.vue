@@ -33,6 +33,20 @@ const showQuote = computed(() => !sections.value.some((s) => s.quotes.includes(p
 <template>
   <div class="evidence">
     <small v-if="report">{{ [report.model, report.application].filter(Boolean).join(' · ') }}</small>
+    <dl v-if="item.parties">
+      <dt>客户主体</dt>
+      <dd>{{ item.parties.subject || '未明确' }}</dd>
+      <dt>下属组织</dt>
+      <dd>{{ item.parties.unit || '未明确' }}</dd>
+      <dt>联系人</dt>
+      <dd>{{ item.parties.contact || '未明确' }}</dd>
+      <dt>实际采购方</dt>
+      <dd>{{ item.parties.buyer || '未明确' }}</dd>
+      <template v-if="item.parties.evidence && item.parties.evidence !== item.quote"
+        ><dt>身份依据</dt>
+        <dd>{{ item.parties.evidence }}</dd></template
+      >
+    </dl>
     <p v-if="showQuote">{{ item.quote }}</p>
     <dl v-if="sections.length">
       <template v-for="s in sections" :key="s.label">
