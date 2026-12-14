@@ -1,0 +1,501 @@
+{
+  "schema_version": "0.2",
+  "summary": "刻蚀速率实测低于目标，侧壁角度仅上限达到目标。粗糙度和微沟槽缺少实测依据。",
+  "scopes": [
+    {
+      "id": "P1",
+      "process": "ICP 刻蚀",
+      "material": "InP",
+      "conditions": [],
+      "quote": "InP ICP 刻蚀，SWA ≥90°、WIW ≤2%、ER ≥2.0 μm/min、刻蚀深度 ≥1.5 μm、InP/PR 选择比 >10、WTW ≤1%、Ra <1 nm、micro trench 不允许"
+    }
+  ],
+  "cases": [
+    {
+      "id": "C1",
+      "material": "InP",
+      "process": null,
+      "model": "NE550",
+      "conditions": [
+        "Stage ESC",
+        "3～4inch",
+        "Wafer"
+      ],
+      "citations": [
+        {
+          "chunk_id": "demo-inp-setup",
+          "quote": "机台 NE550；Stage ESC；尺寸字段 3～4inch；样品类型 Wafer。",
+          "kind": "text"
+        },
+        {
+          "chunk_id": "demo-inp-image",
+          "quote": null,
+          "kind": "image"
+        }
+      ]
+    }
+  ],
+  "metrics": [
+    {
+      "id": "M1",
+      "scope_id": "P1",
+      "key": "sidewall_angle",
+      "name": "侧壁垂直度",
+      "original_term": "SWA",
+      "quote": "SWA ≥90°",
+      "target": {
+        "kind": "number",
+        "raw": "≥90°",
+        "op": "gte",
+        "value": 90,
+        "unit": "°"
+      },
+      "basis": {
+        "object": "侧壁角度",
+        "method": null,
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [
+        {
+          "case_id": "C1",
+          "evidence_type": "measurement",
+          "observed": {
+            "kind": "range",
+            "raw": "70～90°",
+            "low": 70,
+            "high": 90,
+            "low_inclusive": true,
+            "high_inclusive": true,
+            "unit": "°"
+          },
+          "basis": {
+            "object": "侧壁角度",
+            "method": null,
+            "numerator": null,
+            "denominator": null,
+            "conditions": []
+          },
+          "comparability": "unknown",
+          "numeric_relation": "overlap",
+          "reason": "仅上限达到 90°，量角基准待确认。",
+          "citations": [
+            {
+              "chunk_id": "demo-inp-results",
+              "quote": "侧壁角度 70～90°",
+              "kind": "text"
+            }
+          ],
+          "id": "E1"
+        }
+      ],
+      "status": "verify",
+      "reason": "仅上限达到 90°，量角基准待确认。"
+    },
+    {
+      "id": "M2",
+      "scope_id": "P1",
+      "key": "within_wafer_uniformity",
+      "name": "片内均一性",
+      "original_term": "WIW",
+      "quote": "WIW ≤2%",
+      "target": {
+        "kind": "number",
+        "raw": "≤2%",
+        "op": "lte",
+        "value": 2,
+        "unit": "%"
+      },
+      "basis": {
+        "object": "片内均匀性",
+        "method": null,
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [
+        {
+          "case_id": "C1",
+          "evidence_type": "measurement",
+          "observed": {
+            "kind": "plus_minus",
+            "raw": "±4.04%",
+            "center": null,
+            "delta": 4.04,
+            "unit": "%"
+          },
+          "basis": {
+            "object": "片内均匀性",
+            "method": null,
+            "numerator": null,
+            "denominator": null,
+            "conditions": []
+          },
+          "comparability": "unknown",
+          "numeric_relation": "undetermined",
+          "reason": "需核对均匀性公式、测点和边缘排除。",
+          "citations": [
+            {
+              "chunk_id": "demo-inp-results",
+              "quote": "片内均匀性 WIW ±4.04%",
+              "kind": "text"
+            }
+          ],
+          "id": "E2"
+        }
+      ],
+      "status": "verify",
+      "reason": "需核对均匀性公式、测点和边缘排除。"
+    },
+    {
+      "id": "M3",
+      "scope_id": "P1",
+      "key": "etch_rate",
+      "name": "刻蚀速率",
+      "original_term": "ER",
+      "quote": "ER ≥2.0 μm/min",
+      "target": {
+        "kind": "number",
+        "raw": "≥2.0 μm/min",
+        "op": "gte",
+        "value": 2,
+        "unit": "μm/min"
+      },
+      "basis": {
+        "object": "InP 刻蚀速率",
+        "method": null,
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [
+        {
+          "case_id": "C1",
+          "evidence_type": "measurement",
+          "observed": {
+            "kind": "number",
+            "raw": "1762 nm/min",
+            "op": "eq",
+            "value": 1762,
+            "unit": "nm/min"
+          },
+          "basis": {
+            "object": "InP 刻蚀速率",
+            "method": null,
+            "numerator": null,
+            "denominator": null,
+            "conditions": []
+          },
+          "comparability": "unknown",
+          "numeric_relation": "outside",
+          "reason": "实测折合 1.762 μm/min，低于目标。案例未注明 ICP 条件。",
+          "citations": [
+            {
+              "chunk_id": "demo-inp-results",
+              "quote": "刻蚀速率 1762 nm/min",
+              "kind": "text"
+            }
+          ],
+          "id": "E3"
+        }
+      ],
+      "status": "verify",
+      "reason": "实测折合 1.762 μm/min，低于目标。案例未注明 ICP 条件。"
+    },
+    {
+      "id": "M4",
+      "scope_id": "P1",
+      "key": "etch_depth",
+      "name": "刻蚀深度",
+      "original_term": "刻蚀深度",
+      "quote": "刻蚀深度 ≥1.5 μm",
+      "target": {
+        "kind": "number",
+        "raw": "≥1.5 μm",
+        "op": "gte",
+        "value": 1.5,
+        "unit": "μm"
+      },
+      "basis": {
+        "object": "刻蚀深度",
+        "method": null,
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [
+        {
+          "case_id": "C1",
+          "evidence_type": "measurement",
+          "observed": {
+            "kind": "number",
+            "raw": "1762 nm",
+            "op": "eq",
+            "value": 1762,
+            "unit": "nm"
+          },
+          "basis": {
+            "object": "刻蚀深度",
+            "method": null,
+            "numerator": null,
+            "denominator": null,
+            "conditions": []
+          },
+          "comparability": "unknown",
+          "numeric_relation": "within",
+          "reason": "数值满足，需确认工艺条件。",
+          "citations": [
+            {
+              "chunk_id": "demo-inp-results",
+              "quote": "刻蚀深度 1762 nm",
+              "kind": "text"
+            }
+          ],
+          "id": "E4"
+        }
+      ],
+      "status": "verify",
+      "reason": "数值满足，需确认工艺条件。"
+    },
+    {
+      "id": "M5",
+      "scope_id": "P1",
+      "key": "selectivity",
+      "name": "选择比",
+      "original_term": "InP/PR 选择比",
+      "quote": "InP/PR 选择比 >10",
+      "target": {
+        "kind": "number",
+        "raw": ">10",
+        "op": "gt",
+        "value": 10,
+        "unit": "1"
+      },
+      "basis": {
+        "object": "选择比",
+        "method": null,
+        "numerator": "InP",
+        "denominator": "PR",
+        "conditions": []
+      },
+      "comparisons": [
+        {
+          "case_id": "C1",
+          "evidence_type": "measurement",
+          "observed": {
+            "kind": "number",
+            "raw": "> 10",
+            "op": "gt",
+            "value": 10,
+            "unit": "1"
+          },
+          "basis": {
+            "object": "选择比",
+            "method": null,
+            "numerator": "InP",
+            "denominator": "PR",
+            "conditions": []
+          },
+          "comparability": "unknown",
+          "numeric_relation": "within",
+          "reason": "比值方向一致，需确认光刻胶类型和工艺条件。",
+          "citations": [
+            {
+              "chunk_id": "demo-inp-results",
+              "quote": "选择比 InP/PR > 10",
+              "kind": "text"
+            }
+          ],
+          "id": "E5"
+        }
+      ],
+      "status": "verify",
+      "reason": "比值方向一致，需确认光刻胶类型和工艺条件。"
+    },
+    {
+      "id": "M6",
+      "scope_id": "P1",
+      "key": "wafer_to_wafer_uniformity",
+      "name": "片间均一性",
+      "original_term": "WTW",
+      "quote": "WTW ≤1%",
+      "target": {
+        "kind": "number",
+        "raw": "≤1%",
+        "op": "lte",
+        "value": 1,
+        "unit": "%"
+      },
+      "basis": {
+        "object": "片间均匀性",
+        "method": null,
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [
+        {
+          "case_id": "C1",
+          "evidence_type": "measurement",
+          "observed": {
+            "kind": "plus_minus",
+            "raw": "±0.22%",
+            "center": null,
+            "delta": 0.22,
+            "unit": "%"
+          },
+          "basis": {
+            "object": "片间均匀性",
+            "method": null,
+            "numerator": null,
+            "denominator": null,
+            "conditions": []
+          },
+          "comparability": "unknown",
+          "numeric_relation": "undetermined",
+          "reason": "连续片数与统计方法待确认。",
+          "citations": [
+            {
+              "chunk_id": "demo-inp-results",
+              "quote": "片间均匀性 WTW ±0.22%",
+              "kind": "text"
+            }
+          ],
+          "id": "E6"
+        }
+      ],
+      "status": "verify",
+      "reason": "连续片数与统计方法待确认。"
+    },
+    {
+      "id": "M7",
+      "scope_id": "P1",
+      "key": "surface_roughness_ra",
+      "name": "表面粗糙度",
+      "original_term": "Ra",
+      "quote": "Ra <1 nm",
+      "target": {
+        "kind": "number",
+        "raw": "<1 nm",
+        "op": "lt",
+        "value": 1,
+        "unit": "nm"
+      },
+      "basis": {
+        "object": "表面粗糙度",
+        "method": "Ra",
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [],
+      "status": "no_evidence",
+      "reason": "本案例未提供 Ra 实测。"
+    },
+    {
+      "id": "M8",
+      "scope_id": "P1",
+      "key": "micro_trenching",
+      "name": "微沟槽",
+      "original_term": "micro trench",
+      "quote": "micro trench 不允许",
+      "target": {
+        "kind": "qualitative",
+        "raw": "不允许",
+        "text": "不允许出现微沟槽"
+      },
+      "basis": {
+        "object": "微沟槽",
+        "method": null,
+        "numerator": null,
+        "denominator": null,
+        "conditions": []
+      },
+      "comparisons": [],
+      "status": "no_evidence",
+      "reason": "案例未明确记录微沟槽检查结果。"
+    }
+  ],
+  "questions": [
+    {
+      "metric_ids": [
+        "M2",
+        "M6"
+      ],
+      "text": "片内和片间均匀性分别采用什么计算公式和采样条件？"
+    },
+    {
+      "metric_ids": [
+        "M1"
+      ],
+      "text": "侧壁角度以哪个面为基准？"
+    }
+  ],
+  "device_assessments": [
+    {
+      "scope_id": "P1",
+      "model": "NE550",
+      "case_ids": [
+        "C1"
+      ],
+      "metric_results": [
+        {
+          "metric_id": "M1",
+          "comparison_ids": [
+            "E1"
+          ],
+          "status": "verify"
+        },
+        {
+          "metric_id": "M2",
+          "comparison_ids": [
+            "E2"
+          ],
+          "status": "verify"
+        },
+        {
+          "metric_id": "M3",
+          "comparison_ids": [
+            "E3"
+          ],
+          "status": "verify"
+        },
+        {
+          "metric_id": "M4",
+          "comparison_ids": [
+            "E4"
+          ],
+          "status": "verify"
+        },
+        {
+          "metric_id": "M5",
+          "comparison_ids": [
+            "E5"
+          ],
+          "status": "verify"
+        },
+        {
+          "metric_id": "M6",
+          "comparison_ids": [
+            "E6"
+          ],
+          "status": "verify"
+        },
+        {
+          "metric_id": "M7",
+          "comparison_ids": [],
+          "status": "no_evidence"
+        },
+        {
+          "metric_id": "M8",
+          "comparison_ids": [],
+          "status": "no_evidence"
+        }
+      ],
+      "joint_case_ids": [],
+      "assessment": "needs_validation",
+      "summary": "6 项有实测，Ra 和微沟槽缺资料。刻蚀速率低于目标，需确认 ICP 条件及均匀性口径。"
+    }
+  ]
+}

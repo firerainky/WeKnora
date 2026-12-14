@@ -1,0 +1,836 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "技术初审智能体输出 v0.2",
+  "type": "object",
+  "description": "平台将本次结果关联至可回看的 WeKnora 会话及回答消息。仅接受本轮检索实际返回的引用，按权限解析原文。示例中的 demo 标识仅用于说明结构。",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "summary",
+    "scopes",
+    "cases",
+    "metrics",
+    "questions",
+    "device_assessments"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.2"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scope"
+      },
+      "minItems": 0
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/case"
+      },
+      "minItems": 0
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/metric"
+      },
+      "minItems": 0
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/question"
+      },
+      "minItems": 0
+    },
+    "device_assessments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/device"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "description": "同一工序、材料和样品条件为一组。quote 逐字引用本次需求。",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "process",
+        "material",
+        "conditions",
+        "quote"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "process": {
+          "type": "string",
+          "minLength": 1
+        },
+        "material": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "case": {
+      "type": "object",
+      "description": "一组设备、样品及试验条件。型号应有原文支持，未注明时为 null。",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "material",
+        "process",
+        "model",
+        "conditions",
+        "citations"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "material": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "process": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/citation"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "raw",
+            "op",
+            "value",
+            "unit"
+          ],
+          "properties": {
+            "kind": {
+              "const": "number"
+            },
+            "raw": {
+              "type": "string",
+              "minLength": 1
+            },
+            "op": {
+              "enum": [
+                "lt",
+                "lte",
+                "eq",
+                "gte",
+                "gt"
+              ]
+            },
+            "value": {
+              "type": "number"
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "raw",
+            "low",
+            "high",
+            "low_inclusive",
+            "high_inclusive",
+            "unit"
+          ],
+          "properties": {
+            "kind": {
+              "const": "range"
+            },
+            "raw": {
+              "type": "string",
+              "minLength": 1
+            },
+            "low": {
+              "type": "number"
+            },
+            "high": {
+              "type": "number"
+            },
+            "low_inclusive": {
+              "type": "boolean"
+            },
+            "high_inclusive": {
+              "type": "boolean"
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "raw",
+            "center",
+            "delta",
+            "unit"
+          ],
+          "properties": {
+            "kind": {
+              "const": "plus_minus"
+            },
+            "raw": {
+              "type": "string",
+              "minLength": 1
+            },
+            "center": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "delta": {
+              "type": "number",
+              "minimum": 0
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "raw",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "const": "qualitative"
+            },
+            "raw": {
+              "type": "string",
+              "minLength": 1
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "raw"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unparsed"
+            },
+            "raw": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ],
+      "description": "raw 保存原文表达。单位 1 表示无量纲。± 没有中心值时 center 为 null。禁止猜测区间及边界。"
+    },
+    "basis": {
+      "type": "object",
+      "description": "分别记录需求侧与证据侧的测量对象、方法、选择比分子和分母及测量条件。未知值不得从另一侧补齐。",
+      "additionalProperties": false,
+      "required": [
+        "object",
+        "method",
+        "numerator",
+        "denominator",
+        "conditions"
+      ],
+      "properties": {
+        "object": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "numerator": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "denominator": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "description": "每条对照有全局唯一 id。引用需支持该条实测及条件。保留矛盾结果，规格和专家意见不能代替实测。",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "case_id",
+        "evidence_type",
+        "observed",
+        "basis",
+        "comparability",
+        "numeric_relation",
+        "reason",
+        "citations"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_type": {
+          "enum": [
+            "measurement",
+            "specification",
+            "expert_opinion",
+            "image"
+          ]
+        },
+        "observed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "$ref": "#/$defs/basis"
+        },
+        "comparability": {
+          "enum": [
+            "comparable",
+            "partial",
+            "unknown",
+            "incompatible"
+          ]
+        },
+        "numeric_relation": {
+          "enum": [
+            "within",
+            "outside",
+            "overlap",
+            "undetermined",
+            "not_applicable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/citation"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "description": "每条独立要求占一行。key 为开放式标准名，未知缩写可用 unresolved。无资料时 comparisons 为空，无法确定目标时 target 为 null。",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "scope_id",
+        "key",
+        "name",
+        "original_term",
+        "quote",
+        "target",
+        "basis",
+        "comparisons",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "original_term": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "$ref": "#/$defs/basis"
+        },
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/comparison"
+          },
+          "minItems": 0
+        },
+        "status": {
+          "enum": [
+            "met",
+            "not_met",
+            "verify",
+            "conflicting",
+            "no_evidence",
+            "clarify"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "met",
+                  "not_met"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/value"
+              },
+              "comparisons": {
+                "contains": {
+                  "type": "object",
+                  "properties": {
+                    "evidence_type": {
+                      "enum": [
+                        "measurement"
+                      ]
+                    },
+                    "comparability": {
+                      "enum": [
+                        "comparable"
+                      ]
+                    },
+                    "observed": {
+                      "$ref": "#/$defs/value"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "no_evidence"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "comparisons": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "question": {
+      "type": "object",
+      "description": "关联需要澄清的指标。空数组表示整次初审的问题。",
+      "additionalProperties": false,
+      "required": [
+        "metric_ids",
+        "text"
+      ],
+      "properties": {
+        "metric_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "citation": {
+      "type": "object",
+      "description": "引用本轮 WeKnora 原生检索片段。chunk_id 来自原生引用的 id 或 chunk_ids，quote 是原文锚点。图片直接引用原生图片片段，可无文字。平台从本轮引用解析文档、知识库和定位信息，禁止推测编号。",
+      "additionalProperties": false,
+      "required": [
+        "chunk_id",
+        "quote",
+        "kind"
+      ],
+      "properties": {
+        "chunk_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "image"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "text"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "device_metric": {
+      "type": "object",
+      "description": "每项需求在该机型下单独评估。只关联同一指标、同一机型的对照。没有证据也列出该指标。",
+      "additionalProperties": false,
+      "required": [
+        "metric_id",
+        "comparison_ids",
+        "status"
+      ],
+      "properties": {
+        "metric_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "comparison_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "status": {
+          "enum": [
+            "met",
+            "not_met",
+            "verify",
+            "conflicting",
+            "no_evidence",
+            "clarify"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "met",
+              "not_met",
+              "conflicting",
+              "verify"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "comparison_ids": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "comparison_ids": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "description": "按 scope_id 和型号唯一分组，覆盖该范围全部指标。平台从逐项结论统计数量。只有同一案例的可比实测同时满足全部要求才能标为 demonstrated，且须列出该案例。不同条件的分项成绩不可拼接。",
+      "additionalProperties": false,
+      "required": [
+        "scope_id",
+        "model",
+        "case_ids",
+        "metric_results",
+        "joint_case_ids",
+        "assessment",
+        "summary"
+      ],
+      "properties": {
+        "scope_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "case_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "metric_results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/device_metric"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "joint_case_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "assessment": {
+          "enum": [
+            "demonstrated",
+            "needs_validation",
+            "gap",
+            "insufficient_evidence"
+          ],
+          "description": "同条件全部满足、需验证、存在已确认差距、证据不足。gap 仅用于可比实测未满足。"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "assessment": {
+            "const": "demonstrated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "joint_case_ids": {
+            "minItems": 1
+          },
+          "metric_results": {
+            "items": {
+              "properties": {
+                "status": {
+                  "const": "met"
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "joint_case_ids": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  }
+}
