@@ -672,10 +672,17 @@ function openEtchingWorkbookRow({ blob, sheet, row, material }: EtchingWorkbookS
   previewVisible.value = true
 }
 
+function openReviewSource(source: ReferenceSourceTarget) {
+  previewVersion++
+  previewError.value = ''
+  chosenRow.value = undefined
+  chosenReference.value = source
+  previewVisible.value = true
+}
+
 function openEvidence(item: KnowledgeReferenceLike) {
   if (!item.knowledge_id) return
-  chosenRow.value = undefined
-  chosenReference.value = {
+  openReviewSource({
     knowledgeId: item.knowledge_id,
     knowledgeBaseId: item.knowledge_base_id,
     chunkId: item.source_chunk_id || item.id,
@@ -684,8 +691,7 @@ function openEvidence(item: KnowledgeReferenceLike) {
     content: item.content,
     locators: item.source_locators,
     chunkType: item.chunk_type,
-  }
-  previewVisible.value = true
+  })
 }
 
 const evidenceLabels: Record<EvidenceKind, string> = {
@@ -776,7 +782,7 @@ onBeforeUnmount(() => {
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
           :search-capabilities="searchReviewCapabilities" :sources-loading="isLoading"
-          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
+          @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @historical-source="openReviewSource" />
         <ProcessComparison :key="`process-history:${auth.effectiveTenantId}:${auth.currentUserId}`"
           :initially-open="showLegacyComparisonHistory" />
       </template>
@@ -1077,7 +1083,7 @@ onBeforeUnmount(() => {
           <CustomerTechnicalReview v-else-if="customerTab === 'review'"
             :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
             :company="selectedCompany" :snapshot-id="archive.snapshot?.id" :search-capabilities="searchReviewCapabilities"
-            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
+            :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @historical-source="openReviewSource" />
           <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>
             <p v-if="!brief" class="muted">智能体从客户资料提炼检索词，查找会议和设备工艺证据，生成带引用的简报。</p>

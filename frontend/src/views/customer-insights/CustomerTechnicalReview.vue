@@ -8,7 +8,7 @@ import { visibleDemandConditions } from './customerDemands'
 import EtchingWorkbookReview from './EtchingWorkbookReview.vue'
 import type { EtchingWorkbookCase, EtchingWorkbookSource } from './etchingWorkbookReview'
 import { reviewProcessDemands, type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
-import type { ProcessKind } from './processComparison'
+import { comparisonSourceTarget, type ProcessKind } from './processComparison'
 import {
   prepareReview, reviewBlocker, reviewDemandText, reviewSearchQuery, reviewSourceExcerpt, reviewTopics,
   type ReviewReference,
@@ -33,6 +33,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   customerSource: [row: SalesReport | SemiconLead, archiveSource?: ReviewArchiveSource]
   capabilitySource: [item: KnowledgeReferenceLike]
+  historicalSource: [source: ReferenceSourceTarget]
   workbookSource: [item: EtchingWorkbookSource]
 }>()
 
@@ -117,20 +118,6 @@ const backgroundCases = computed(() => historical.value?.entries.flatMap(entry =
   const { libraryId, knowledgeId } = entry
   return entry.result.cases.map(({ item }) => ({ item, document: item.source ?? { libraryId, knowledgeId } }))
 }) ?? [])
-
-function sourceRoute(source: { libraryId: string; knowledgeId: string }) {
-  return {
-    name: 'knowledgeBaseDetail', params: { kbId: source.libraryId }, query: { knowledge_id: source.knowledgeId },
-  }
-}
-
-function openHistoricalExcerpt(source: ReferenceSourceTarget) {
-  emit('capabilitySource', {
-    knowledge_id: source.knowledgeId, knowledge_base_id: source.knowledgeBaseId, source_chunk_id: source.chunkId,
-    knowledge_title: source.title, knowledge_filename: source.fileName, content: source.content,
-    source_locators: source.locators, chunk_type: source.chunkType,
-  })
-}
 
 function referenceName(id: number) {
   const reference = references.value[id - 1]
@@ -474,10 +461,11 @@ async function buildReview() {
                       <p class="quote">{{ reading.quote }}</p>
                       <p v-if="reading.conditions" class="muted">{{ reading.conditions }}</p>
                       <p v-if="reading.judgment.detail" class="muted">{{ reading.judgment.detail }}</p>
-                      <RouterLink v-if="reading.document?.knowledgeId" class="source-link" :to="sourceRoute(reading.document)">
+                      <button v-if="reading.document?.knowledgeId" type="button" class="source-link"
+                        @click="emit('historicalSource', comparisonSourceTarget(reading.document, reading.quote))">
                         {{ reading.document.page ? `原文 · PDF 第 ${reading.document.page} 页` : '原文' }}
-                      </RouterLink>
-                      <button v-if="reading.excerpt" type="button" class="source-link" @click="openHistoricalExcerpt(reading.excerpt)">原文</button>
+                      </button>
+                      <button v-if="reading.excerpt" type="button" class="source-link" @click="emit('historicalSource', reading.excerpt)">原文</button>
                     </li>
                   </ul>
                   <div v-for="(requirement, index) in row.requirements" :key="index" class="metric-reference">
@@ -518,7 +506,8 @@ async function buildReview() {
         <ul>
           <li v-for="({ item, document }, index) in backgroundCases" :key="index">
             {{ item.materialLabel }} · {{ item.model }}
-            <RouterLink v-if="document.knowledgeId" class="source-link" :to="sourceRoute(document)">原文</RouterLink>
+            <button v-if="document.knowledgeId" type="button" class="source-link"
+              @click="emit('historicalSource', comparisonSourceTarget(document))">原文</button>
           </li>
         </ul>
       </details>

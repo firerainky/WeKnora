@@ -37,6 +37,19 @@ export type Measurement = { id: MetricId; quote: string; value: string; ratio?: 
 export type ExtractedProcessDemand = { quote: string; material: string; conditions: string[]; targets: Measurement[] }
 type Figure = { caption: string; data: string }
 export type CaseSource = { libraryId: string; knowledgeId: string; page: number; reference: string }
+export function comparisonSourceTarget(
+  source: Pick<CaseSource, 'libraryId' | 'knowledgeId'> & { page?: number },
+  quote?: string,
+): ReferenceSourceTarget {
+  return {
+    knowledgeId: source.knowledgeId,
+    knowledgeBaseId: source.libraryId,
+    content: quote,
+    anchorText: quote,
+    locators: source.page ? [{ type: 'pdf', page: source.page }] : undefined,
+  }
+}
+
 export type HistoricalCase = {
   id: string; material: string; materialLabel: string; model: string; application: string; configuration: string
   measurements: Measurement[]; historicalRequirements: string; pictures: Figure[]; source?: CaseSource

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import ChatReferenceSourceView from '@/components/ChatReferenceSourceView.vue'
 import type { ReferenceSourceTarget } from '@/utils/referenceSources'
-import { comparisonRowGroups, metricLabel, type ProcessComparisonResult, type ProcessKind } from './processComparison'
+import { comparisonSourceTarget, comparisonRowGroups, metricLabel, type ProcessComparisonResult, type ProcessKind } from './processComparison'
 
 const props = defineProps<{
   result: ProcessComparisonResult
@@ -18,12 +18,6 @@ const evidenceVisible = ref(false)
 const evidenceSource = shallowRef<ReferenceSourceTarget>()
 const figure = shallowRef<{ url: string; caption: string }>()
 onBeforeUnmount(closeImage)
-
-const sourceRoute = (source: { libraryId: string; knowledgeId: string }) => ({
-  name: 'knowledgeBaseDetail',
-  params: { kbId: source.libraryId },
-  query: { knowledge_id: source.knowledgeId },
-})
 
 function closeImage() {
   if (figure.value) URL.revokeObjectURL(figure.value.url)
@@ -61,7 +55,7 @@ function openImage(image: { data: string; caption: string }) {
         <div>
           <h3>{{ (process ?? result.process) === 'deposition' ? '成膜' : '刻蚀' }}历史案例（{{ result.cases.length }}）</h3>
         </div>
-        <RouterLink v-if="source?.knowledgeId && (process ?? result.process) !== 'deposition'" class="source-link" :to="sourceRoute(source)">查看知识库文档</RouterLink>
+        <button type="button" v-if="source?.knowledgeId && (process ?? result.process) !== 'deposition'" class="source-link evidence-link" @click="openEvidence(comparisonSourceTarget(source))">查看原文</button>
       </div>
       <p v-if="result.message" class="muted" role="status">{{ result.message }}</p>
       <details v-if="result.requirement" class="history-requirements">
@@ -102,9 +96,9 @@ function openImage(image: { data: string; caption: string }) {
     <article v-for="{ item, groups, contextIssue } in cases" :key="item.id" class="ucip-panel comparison-panel">
       <h4>{{ item.materialLabel }} · {{ item.model }}</h4>
       <p class="comparison-context">{{ [item.application, item.configuration].filter(Boolean).join(' · ') }}</p>
-      <RouterLink v-if="item.source" class="source-link" :to="sourceRoute(item.source)">
+      <button v-if="item.source" type="button" class="source-link evidence-link" @click="openEvidence(comparisonSourceTarget(item.source))">
         查看原文 · PDF 第 {{ item.source.page }} 页 · {{ item.source.reference }}
-      </RouterLink>
+      </button>
       <p v-if="contextIssue" class="comparison-message">请核对客户指定的工艺、机台、尺寸或样品条件。</p>
       <div v-if="groups.length" class="comparison-table" tabindex="0" role="region" :aria-label="`${item.material} 工艺对照`">
         <table>

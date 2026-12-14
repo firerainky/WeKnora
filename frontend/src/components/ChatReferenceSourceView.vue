@@ -323,7 +323,8 @@ async function load() {
     return
   }
   // A summary speaks for the whole document: open it without hunting for a passage.
-  if (next === 'file' && props.target.chunkId && chunkType.value !== 'summary') {
+  const hasLocation = props.target.chunkId || locators.value.length || props.target.anchorText
+  if (next === 'file' && hasLocation && chunkType.value !== 'summary') {
     locate.value = buildLocate()
     status.value = locate.value.unavailable ? 'stale' : 'locating'
   }
