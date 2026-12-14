@@ -14,10 +14,13 @@ import { analyzeResearchDashboard } from './customerResearchDashboard'
 import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
 import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
 import type { ReviewHistoryInput, ReviewHistoryOutcome } from '../src/views/customer-insights/technicalReviewHistory'
-import { compareEtchingDemand, etchingEvidenceFilename, readEtchingCaseDocument, type ProcessComparisonResult } from '../src/views/customer-insights/processComparison'
-import { compareDepositionDemand, depositionMaterials, requestedProcess, type DepositionCase } from '../src/views/customer-insights/depositionComparison'
+import type { SavedProcessComparison } from '../src/views/customer-insights/processComparisonHistory'
+import { compareEtchingDemand, etchingEvidenceFilename, readEtchingCaseDocument, type ProcessComparisonResult, type ProcessKind } from '../src/views/customer-insights/processComparison'
+import { compareDepositionDemand, depositionMaterials, type DepositionCase } from '../src/views/customer-insights/depositionComparison'
 import { depositionJournalLibrary, depositionReports, readTiNDepositionSamples, tinReport } from './depositionEvidence'
-import { reviewProcessDemands, type ReviewHistoricalEntry, type ReviewHistoricalMeasurements } from '../src/views/customer-insights/reviewHistoricalMeasurements'
+import { type ReviewHistoricalEntry, type ReviewHistoricalMeasurements } from '../src/views/customer-insights/reviewHistoricalMeasurements'
+import { parseProcessDemandExtraction, processExtractionQuery, ruleProcessDemandPlan, type ProcessDemandPlan } from './processDemandExtraction'
+import { findEtchingFollowUp, type EtchingSourceChunk } from './etchingFollowUp'
 import { etchingWorkbookName } from '../src/views/customer-insights/etchingWorkbookReview'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
@@ -69,6 +72,7 @@ CREATE TABLE IF NOT EXISTS customer_technical_reviews (
 );
 CREATE INDEX IF NOT EXISTS customer_technical_reviews_history ON customer_technical_reviews (scope, created_at DESC, id DESC);
 ALTER TABLE customer_technical_reviews ADD COLUMN IF NOT EXISTS workbook_source jsonb;
+ALTER TABLE customer_technical_reviews ADD COLUMN IF NOT EXISTS process_plan jsonb;
 CREATE TABLE IF NOT EXISTS customer_technical_review_workbooks (
   scope text NOT NULL, digest text NOT NULL, content bytea NOT NULL, PRIMARY KEY (scope, digest)
 );
@@ -79,6 +83,7 @@ CREATE TABLE IF NOT EXISTS customer_process_comparisons (
   PRIMARY KEY (scope, id)
 );
 CREATE INDEX IF NOT EXISTS customer_process_comparisons_history ON customer_process_comparisons (scope, created_at DESC, id DESC);
+ALTER TABLE customer_process_comparisons ADD COLUMN IF NOT EXISTS analysis jsonb;
 CREATE TABLE IF NOT EXISTS customer_review_historical_measurements (
   scope text NOT NULL, review_id uuid NOT NULL, segment integer NOT NULL,
   library_id text NOT NULL, knowledge_id text NOT NULL, result jsonb NOT NULL,
@@ -90,12 +95,13 @@ CREATE TABLE IF NOT EXISTS customer_trend_model_results (
 );
 `)
 
-async function upstream(path: string, headers: Headers, body?: object, timeout = 30_000) {
+async function upstream(path: string, headers: Headers, body?: object, timeout = 30_000, signal?: AbortSignal) {
+  const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(new URL(`/api/v1${path}`, backend), {
     method: body === undefined ? 'GET' : 'POST',
     headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   })
   if (!response.ok) {
     await response.body?.cancel()
@@ -197,11 +203,11 @@ async function createProfileSession(principal: Principal, title = agentName, nam
   return { id: session.data.id, agent: agent.id }
 }
 
-async function generateProfile(principal: Principal, session: Awaited<ReturnType<typeof createProfileSession>>, query: string) {
+async function generateProfile(principal: Principal, session: { id: string; agent?: string }, query: string, signal?: AbortSignal) {
   const response = await upstream(`/knowledge-chat/${encodeURIComponent(session.id)}`, principal.headers, {
     query, agent_id: session.agent, agent_enabled: false, reasoning_effort: 'off',
     web_search_enabled: false, disable_title: true,
-  }, 180_000)
+  }, 180_000, signal)
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
   if (!reader) throw new Error('问答接口没有返回数据流')
   let buffer = ''
@@ -620,17 +626,23 @@ async function saveBrief(scope: string, customerKey: string, data: SaveBriefRequ
   } finally { client.release() }
 }
 
-const reviewSummaryColumns = `id, created_at AS "createdAt", input->>'kind' AS kind,
+const reviewSummaryColumns = `id, created_at AS "createdAt",
+  CASE WHEN input->>'kind' IN ('unrecorded', 'hypothetical') THEN 'manual' ELSE input->>'kind' END AS kind,
   input->>'company' AS company, input->>'title' AS title, input->>'customerKey' AS "customerKey",
   COALESCE(outcome->>'status', 'pending') AS status`
 const reviewID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-async function createTechnicalReview(principal: Principal, input: ReviewHistoryInput) {
+type ReviewHistorySubmission = ReviewHistoryInput | (Omit<Extract<ReviewHistoryInput, { kind: 'manual' }>, 'kind'> & {
+  kind: 'unrecorded' | 'hypothetical'
+})
+
+async function createTechnicalReview(principal: Principal, input: ReviewHistorySubmission) {
   const { scope } = principal
-  if (!input || !['archive', 'unrecorded', 'hypothetical'].includes(input.kind) ||
+  if (!input || !['archive', 'manual', 'unrecorded', 'hypothetical'].includes(input.kind) ||
     typeof input.demand !== 'string' || !input.demand.trim() || input.demand.length > 30000 ||
     typeof input.title !== 'string' || !input.title.trim() || input.title.length > 300 ||
     typeof input.company !== 'string' || input.company.length > 300 ||
+    (input.process !== undefined && (input.kind === 'archive' || !['etching', 'deposition'].includes(input.process))) ||
     (input.kind === 'archive' ? typeof input.customerKey !== 'string' || !input.customerKey : input.customerKey !== undefined)) {
     throw new RequestError(400, '技术初审需求格式无效')
   }
@@ -645,8 +657,9 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryI
     }
     archiveSource = { files: snapshot.files, leadFileId: snapshot.leadFileId }
   }
+  const record: ReviewHistoryInput = input.kind === 'archive' ? input : { ...input, kind: 'manual' }
   const { rows } = await pool.query(`INSERT INTO customer_technical_reviews (scope, id, input, archive_source)
-    VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), input, archiveSource])
+    VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), record, archiveSource])
   return rows[0]
 }
 
@@ -751,7 +764,7 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
     return json(res, 200, { records: rows.slice(0, 20), more: rows.length > 20 })
   }
   if (id && req.method === 'GET') {
-    const { rows } = await pool.query(`SELECT ${reviewSummaryColumns}, input->>'demand' AS demand,
+    const { rows } = await pool.query(`SELECT ${reviewSummaryColumns}, input->>'demand' AS demand, input->>'process' AS process,
       archive_source AS "archiveSource", workbook_source IS NOT NULL AS "workbookSaved", outcome
       FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
     if (!rows.length) return json(res, 404, '未找到初审记录')
@@ -770,13 +783,26 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
 }
 
 const processComparisonSummary = `id, created_at AS "createdAt", title, case_count AS "caseCount"`
-const processComparisonDetail = `${processComparisonSummary}, demand, library_id AS "libraryId", knowledge_id AS "knowledgeId", result`
+const processComparisonDetail = `${processComparisonSummary}, demand, library_id AS "libraryId", knowledge_id AS "knowledgeId", result, analysis`
+const visibleComparison = (libraries: '$2' | '$3') => `(library_id=ANY(${libraries}::text[]) OR
+  (analysis->'entries' IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM jsonb_array_elements(analysis->'entries') entry WHERE entry->>'libraryId'=ANY(${libraries}::text[]))
+    OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(analysis->'entries') entry WHERE entry ? 'libraryId')
+  )))`
 
 async function readSavedProcessComparison(principal: Principal, id: string) {
-  const { rows } = await pool.query(`SELECT ${processComparisonDetail} FROM customer_process_comparisons
-    WHERE scope=$1 AND id=$2 AND library_id=ANY($3::text[])`, [principal.scope, id, principal.libraries.map(library => library.id)])
-  const saved = rows[0]
-  if (saved && await canReadComparison(principal, saved)) return saved
+  const { rows: [saved] } = await pool.query<SavedProcessComparison>(`SELECT ${processComparisonDetail} FROM customer_process_comparisons
+    WHERE scope=$1 AND id=$2 AND ${visibleComparison('$3')}`, [principal.scope, id, principal.libraries.map(library => library.id)])
+  if (!saved) return
+  if (saved.analysis?.entries) {
+    const entries = await Promise.all(saved.analysis.entries.map(async (entry: ReviewHistoricalEntry): Promise<ReviewHistoricalEntry> => {
+      if (!entry.result) return entry
+      if (!await canReadComparison(principal, entry)) return { process: entry.process, error: '当前账号无法访问本次对照使用的实测资料。' }
+      return { ...entry, result: await recheckEtchingFollowUp(principal, entry) }
+    }))
+    return { ...saved, analysis: { ...saved.analysis, entries } }
+  }
+  if (await canReadComparison(principal, saved)) return { ...saved, result: await recheckEtchingFollowUp(principal, saved) }
 }
 
 async function comparisonFiles(principal: Principal, libraryId: string, filename: string) {
@@ -793,6 +819,31 @@ async function lookupComparisonReport(principal: Principal, libraryId: string, r
 }
 
 type LoadedComparison = { result: ProcessComparisonResult; libraryId: string; knowledgeId: string }
+type ProcessDemandGroup = ProcessDemandPlan['groups'][number]
+
+async function planProcessDemand(principal: Principal, demand: string, selected?: ProcessKind, review = false) {
+  const fallback = ruleProcessDemandPlan(demand, selected, review)
+  const signal = AbortSignal.timeout(22_000)
+  let sessionId: string | undefined
+  try {
+    const response = await upstream('/sessions', principal.headers, { title: '工艺需求提取' }, 22_000, signal)
+    const session = await response.json()
+    if (typeof session.data?.id !== 'string' || !session.data.id) return fallback
+    sessionId = session.data.id
+    const output = await generateProfile(principal, { id: sessionId }, processExtractionQuery(demand, selected), signal)
+    return parseProcessDemandExtraction(output, demand, fallback, selected) ?? fallback
+  } catch {
+    return fallback
+  } finally {
+    if (sessionId) {
+      const url = new URL(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, backend)
+      const response = await fetch(url, {
+        method: 'DELETE', headers: principal.headers, signal: AbortSignal.timeout(2_000),
+      }).catch(() => undefined)
+      await response?.body?.cancel().catch(() => {})
+    }
+  }
+}
 
 async function canReadComparison(principal: Principal, comparison: LoadedComparison) {
   if (!principal.libraries.some(library => library.id === comparison.libraryId)) return false
@@ -801,7 +852,42 @@ async function canReadComparison(principal: Principal, comparison: LoadedCompari
   return source?.id === comparison.knowledgeId
 }
 
-async function etchingComparison(principal: Principal, demand: string): Promise<LoadedComparison> {
+async function readEtchingChunk(principal: Principal, source: {
+  chunkId: string; knowledgeId: string; knowledgeBaseId?: string
+}, signal: AbortSignal) {
+  const response = await upstream(`/chunks/by-id/${encodeURIComponent(source.chunkId)}`, principal.headers, undefined, 7000, signal)
+  const { data: chunk } = await response.json() as { data?: EtchingSourceChunk }
+  if (chunk?.id === source.chunkId && chunk.knowledge_id === source.knowledgeId
+    && chunk.knowledge_base_id === source.knowledgeBaseId && chunk.chunk_type === 'text' && chunk.is_enabled) return chunk
+}
+
+async function recheckEtchingFollowUp(principal: Principal, { result, libraryId }: LoadedComparison): Promise<ProcessComparisonResult> {
+  if (!result.followUp?.some(entry => entry.evidence.length)) return result
+  const signal = AbortSignal.timeout(5000)
+  const documents = new Map<string, Promise<boolean>>()
+  const chunks = new Map<string, Promise<EtchingSourceChunk | undefined>>()
+  const followUp = await Promise.all(result.followUp.map(async entry => {
+    const evidence = await Promise.all(entry.evidence.map(async item => {
+      const { source } = item
+      if (source.knowledgeBaseId !== libraryId) return
+      try {
+        if (!documents.has(source.knowledgeId)) documents.set(source.knowledgeId, (async () => {
+          const response = await upstream(`/knowledge/${encodeURIComponent(source.knowledgeId)}`, principal.headers, undefined, 5000, signal)
+          const { data: doc } = await response.json()
+          return doc?.knowledge_base_id === libraryId && doc.enable_status === 'enabled' && doc.parse_status === 'completed'
+        })())
+        if (!chunks.has(source.chunkId)) chunks.set(source.chunkId, readEtchingChunk(principal, source, signal))
+        const [enabled, chunk] = await Promise.all([documents.get(source.knowledgeId), chunks.get(source.chunkId)])
+        if (enabled && chunk?.content_revision === item.revision) return item
+      } catch { return }
+    }))
+    const current = evidence.filter(item => item !== undefined)
+    return { ...entry, status: current.length === evidence.length ? entry.status : 'unavailable' as const, evidence: current }
+  }))
+  return { ...result, followUp }
+}
+
+async function etchingComparison(principal: Principal, { demand, extraction }: ProcessDemandGroup): Promise<LoadedComparison> {
   const libraryId = selectLibrary(principal.libraries, sourceNames.capabilities)
   const candidates = await comparisonFiles(principal, libraryId, etchingEvidenceFilename)
   if (candidates.length !== 1) {
@@ -815,16 +901,26 @@ async function etchingComparison(principal: Principal, demand: string): Promise<
   const response = await upstream(`/knowledge/${encodeURIComponent(source.id)}/preview`, principal.headers, undefined, 60_000)
   const bytes = await response.arrayBuffer()
   if (bytes.byteLength > maxBytes) throw new RequestError(413, '刻蚀资料超过工艺对照可读取的大小')
+  let result: ProcessComparisonResult
   try {
-    const result = compareEtchingDemand(readEtchingCaseDocument(new TextDecoder().decode(bytes)), demand)
-    return { result, libraryId, knowledgeId: source.id }
+    result = compareEtchingDemand(readEtchingCaseDocument(new TextDecoder().decode(bytes)), demand, extraction)
   } catch (error) {
     throw new RequestError(422, error instanceof Error ? error.message : '刻蚀资料格式无效')
   }
+  const signal = AbortSignal.timeout(8000)
+  result.followUp = await findEtchingFollowUp(result, demand, extraction, libraryId, async (query, matchCount) => {
+    const response = await upstream('/knowledge-search', principal.headers, {
+      query, knowledge_base_ids: [libraryId], match_count: matchCount,
+    }, 8000, signal)
+    const { data } = await response.json()
+    if (!Array.isArray(data)) throw new Error('知识检索结果格式无效')
+    return data
+  }, source => readEtchingChunk(principal, source, signal))
+  return { result, libraryId, knowledgeId: source.id }
 }
 
-async function depositionComparison(principal: Principal, demand: string): Promise<LoadedComparison> {
-  const materials = depositionMaterials(demand)
+async function depositionComparison(principal: Principal, { demand, extraction }: ProcessDemandGroup): Promise<LoadedComparison> {
+  const materials = depositionMaterials(extraction?.material ?? demand)
   const [material] = materials
   const isTin = materials.length === 1 && material === 'TiN'
   const libraryId = selectLibrary(principal.libraries, isTin ? sourceNames.capabilities : depositionJournalLibrary)
@@ -851,31 +947,51 @@ async function depositionComparison(principal: Principal, demand: string): Promi
     }))).flat()
     sourceUnavailable = reports.length > 0 && !cases.length
   }
-  const result = compareDepositionDemand(cases, demand, sourceUnavailable)
+  const result = compareDepositionDemand(cases, demand, sourceUnavailable, extraction)
   return { result, libraryId, knowledgeId: result.cases[0]?.item.source?.knowledgeId ?? '' }
+}
+
+async function runProcessDemand(principal: Principal, group: ProcessDemandGroup) {
+  const loaded = group.process === 'deposition' ? await depositionComparison(principal, group)
+    : await etchingComparison(principal, group)
+  if (group.extraction) {
+    const { quote, material, conditions } = group.extraction
+    loaded.result.requirement = { quote, material, conditions }
+  }
+  return loaded
 }
 
 async function readReviewHistoricalMeasurements(principal: Principal, id: string): Promise<ReviewHistoricalMeasurements> {
   const { scope } = principal
-  const { rows: [review] } = await pool.query(`SELECT input->>'kind' AS kind, input->>'demand' AS demand
+  const { rows: [review] } = await pool.query<{
+    kind: string; demand: string; process: ProcessKind | null; plan: ProcessDemandPlan | null
+  }>(`SELECT input->>'kind' AS kind, input->>'demand' AS demand, input->>'process' AS process, process_plan AS plan
     FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
   if (!review) throw new RequestError(404, '未找到初审记录')
   if (review.kind === 'archive') requireArchiveLibraries(principal.libraries)
-  const { groups, ambiguous } = reviewProcessDemands(review.demand)
-  if (!groups.length) return { entries: [], ambiguous }
   const { rows } = await pool.query<LoadedComparison & { segment: number }>(`SELECT segment,
     library_id AS "libraryId", knowledge_id AS "knowledgeId", result
     FROM customer_review_historical_measurements WHERE scope=$1 AND review_id=$2`, [scope, id])
   const snapshots = new Map(rows.map(row => [row.segment, row]))
-  const entries: ReviewHistoricalEntry[] = []
-  for (const [segment, { process, demand }] of groups.entries()) {
+  let plan = review.plan
+  if (!plan) {
+    const selected = review.process ?? undefined
+    const proposed = rows.length ? ruleProcessDemandPlan(review.demand, undefined, true)
+      : await planProcessDemand(principal, review.demand, selected, true)
+    const { rows: [saved] } = await pool.query(`UPDATE customer_technical_reviews SET process_plan=COALESCE(process_plan,$3::jsonb)
+      WHERE scope=$1 AND id=$2 RETURNING process_plan`, [scope, id, proposed])
+    if (!saved) throw new RequestError(404, '未找到初审记录')
+    plan = saved.process_plan as ProcessDemandPlan
+  }
+  const { groups, ambiguous, method } = plan
+  const entries = await Promise.all(groups.map(async (group, segment): Promise<ReviewHistoricalEntry> => {
+    const { process } = group
     try {
       let comparison = snapshots.get(segment)
       if (!comparison) {
-        const loaded = await (process === 'deposition' ? depositionComparison : etchingComparison)(principal, demand)
-        if (!loaded.result.cases.length) {
-          entries.push({ process, ...loaded })
-          continue
+        const loaded = await runProcessDemand(principal, group)
+        if (!loaded.result.cases.length && !loaded.result.followUp?.some(item => item.evidence.length)) {
+          return { process, ...loaded }
         }
         const { rows: [saved] } = await pool.query<LoadedComparison & { segment: number }>(`INSERT INTO customer_review_historical_measurements
           (scope, review_id, segment, library_id, knowledge_id, result) VALUES ($1,$2,$3,$4,$5,$6)
@@ -885,18 +1001,17 @@ async function readReviewHistoricalMeasurements(principal: Principal, id: string
         comparison = saved
       }
       if (!await canReadComparison(principal, comparison)) {
-        entries.push({ process, error: '当前账号无法访问本次对照使用的实测资料。' })
-      } else {
-        const { libraryId, knowledgeId, result } = comparison
-        entries.push({ process, libraryId, knowledgeId, result })
+        return { process, error: '当前账号无法访问本次对照使用的实测资料。' }
       }
+      const { libraryId, knowledgeId } = comparison
+      return { process, libraryId, knowledgeId, result: await recheckEtchingFollowUp(principal, comparison) }
     } catch (error) {
       const message = error instanceof RequestError ? error.message : '暂时无法读取历史实测，请重试。'
       if (!(error instanceof RequestError)) console.error('读取初审历史实测失败', error)
-      entries.push({ process, error: message })
+      return { process, error: message }
     }
-  }
-  return { entries, ambiguous }
+  }))
+  return { entries, ambiguous, method }
 }
 
 async function createSavedProcessComparison(principal: Principal, input: unknown) {
@@ -906,23 +1021,47 @@ async function createSavedProcessComparison(principal: Principal, input: unknown
     throw new RequestError(400, '工艺对照需求格式无效')
   }
   const demand = rawDemand.trim()
-  const process = selected ?? requestedProcess(demand.normalize('NFKC'))
-  if (process === 'mixed') throw new RequestError(400, '检测到刻蚀和成膜两类要求，请选择这次要对照的工艺。')
-  const agrees = (saved: { demand: string; result: ProcessComparisonResult }) =>
-    saved.demand === demand && (saved.result.process ?? 'etching') === process
+  const legacyProcess = ruleProcessDemandPlan(demand, selected).groups[0]?.process ?? 'etching'
+  const agrees = (saved: SavedProcessComparison) => saved.demand === demand && (saved.analysis
+    ? saved.analysis.selected === (selected ?? null) : (saved.result.process ?? 'etching') === legacyProcess)
   const existing = await readSavedProcessComparison(principal, id)
   if (existing) {
     if (!agrees(existing)) throw new RequestError(409, '这次对照已登记另一条需求')
     return existing
   }
-  const { result, libraryId, knowledgeId } = await (process === 'deposition' ? depositionComparison : etchingComparison)(principal, demand)
-  const matchTitle = [...new Set(result.cases.map(({ item }) => item.material))].join(' / ')
-  const processTitle = process === 'deposition' ? '成膜对照' : '刻蚀对照'
+  const plan = await planProcessDemand(principal, demand, selected)
+  const analysis: NonNullable<SavedProcessComparison['analysis']> = { selected: selected ?? null, method: plan.method, ambiguous: plan.ambiguous }
+  let snapshot: LoadedComparison = { result: { cases: [], targets: [], message: '' }, libraryId: '', knowledgeId: '' }
+  let caseCount = 0
+  let materials: string[] = []
+  let processTitle = '工艺对照'
+  if (plan.groups.length === 1) {
+    const [group] = plan.groups
+    snapshot = await runProcessDemand(principal, group)
+    caseCount = snapshot.result.cases.length
+    materials = snapshot.result.cases.map(({ item }) => item.material)
+    processTitle = group.process === 'deposition' ? '成膜对照' : '刻蚀对照'
+  } else {
+    analysis.entries = await Promise.all(plan.groups.map(async (group): Promise<ReviewHistoricalEntry> => {
+      try {
+        const loaded = await runProcessDemand(principal, group)
+        return { process: group.process, ...loaded }
+      } catch (error) {
+        if (!(error instanceof RequestError)) console.error('读取历史实测失败', error)
+        return { process: group.process, error: error instanceof RequestError ? error.message : '暂时无法读取历史实测，请重试。' }
+      }
+    }))
+    const cases = analysis.entries.flatMap(entry => entry.result?.cases ?? [])
+    materials = cases.map(({ item }) => item.material)
+    caseCount = cases.length
+  }
+  const { result, libraryId, knowledgeId } = snapshot
+  const matchTitle = [...new Set(materials)].join(' / ')
   const title = matchTitle ? `${matchTitle} ${processTitle}` : processTitle
   const { rows } = await pool.query(`INSERT INTO customer_process_comparisons
-    (scope, id, demand, title, library_id, knowledge_id, case_count, result)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (scope,id) DO NOTHING RETURNING ${processComparisonDetail}`,
-  [principal.scope, id, demand, title, libraryId, knowledgeId, result.cases.length, result])
+    (scope, id, demand, title, library_id, knowledge_id, case_count, result, analysis)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (scope,id) DO NOTHING RETURNING ${processComparisonDetail}`,
+  [principal.scope, id, demand, title, libraryId, knowledgeId, caseCount, result, analysis])
   if (rows.length) return rows[0]
   const saved = await readSavedProcessComparison(principal, id)
   if (saved && agrees(saved)) return saved
@@ -939,9 +1078,9 @@ async function processComparisonHistory(req: IncomingMessage, res: ServerRespons
     const before = url.searchParams.get('before')
     if (before && !reviewID.test(before)) throw new RequestError(400, '工艺对照分页参数无效')
     const { rows } = await pool.query(`SELECT ${processComparisonSummary}, left(demand, 120) AS excerpt
-      FROM customer_process_comparisons WHERE scope=$1 AND library_id=ANY($2::text[])
+      FROM customer_process_comparisons WHERE scope=$1 AND ${visibleComparison('$2')}
       AND ($3::uuid IS NULL OR (created_at,id) < (SELECT created_at,id FROM customer_process_comparisons
-        WHERE scope=$1 AND id=$3 AND library_id=ANY($2::text[])))
+        WHERE scope=$1 AND id=$3 AND ${visibleComparison('$2')}))
       ORDER BY created_at DESC, id DESC LIMIT 21`,
     [principal.scope, principal.libraries.map(library => library.id), before])
     return json(res, 200, { records: rows.slice(0, 20), more: rows.length > 20 })

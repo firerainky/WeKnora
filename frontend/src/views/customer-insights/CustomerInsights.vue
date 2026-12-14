@@ -97,9 +97,9 @@ let trendsVersion = 0
 let briefRequest: AbortController | undefined
 
 const isReviewPage = computed(() => route.name === 'customerInsightTechnicalReview')
-const isProcessComparison = computed(() => isReviewPage.value && route.query.review === 'process')
+const showLegacyComparisonHistory = computed(() => isReviewPage.value && route.query.review === 'process')
 const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
-const isManualReview = computed(() => isReviewPage.value && !selectedCompanyKey.value)
+const isManualReview = computed(() => isReviewPage.value && (!selectedCompanyKey.value || showLegacyComparisonHistory.value))
 const activeTab = computed(() => {
   const tab = route.query.tab
   if (isManualReview.value) return 'review'
@@ -772,22 +772,13 @@ onBeforeUnmount(() => {
     <div class="ucip-workspace">
       <CustomerInsightsHeader :active="activeTab" />
 
-      <nav v-if="isReviewPage" class="review-subnav" aria-label="技术初审功能">
-        <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { ...route.query, review: undefined } }"
-          v-slot="{ href, navigate }" custom>
-          <a :href="href" :aria-current="!isProcessComparison ? 'page' : undefined" @click="navigate">需求初审</a>
-        </RouterLink>
-        <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { ...route.query, review: 'process' } }"
-          v-slot="{ href, navigate }" custom>
-          <a :href="href" :aria-current="isProcessComparison ? 'page' : undefined" @click="navigate">工艺对照</a>
-        </RouterLink>
-      </nav>
-      <ProcessComparison v-if="isProcessComparison" :key="`process:${auth.effectiveTenantId}:${auth.currentUserId}:${selectedCompanyKey}`" />
-      <template v-else-if="isManualReview">
+      <template v-if="isManualReview">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
           :search-capabilities="searchReviewCapabilities" :sources-loading="isLoading"
           @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" />
+        <ProcessComparison :key="`process-history:${auth.effectiveTenantId}:${auth.currentUserId}`"
+          :initially-open="showLegacyComparisonHistory" />
       </template>
 
       <template v-else-if="activeTab === 'trends'">
@@ -1207,9 +1198,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.review-subnav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.review-subnav a { padding: 7px 12px; border-radius: 7px; color: var(--muted); font-weight: 650; text-decoration: none; }
-.review-subnav a[aria-current="page"], .review-subnav a:hover { color: var(--teal); background: var(--ucip-tint); }
 .record-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .muted { color: var(--muted); }
 .tabs, .topic-list { display: flex; gap: 8px; flex-wrap: wrap; margin: 22px 0; }

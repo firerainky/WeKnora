@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { comparisonRowGroups, type ProcessComparisonResult, type ProcessKind } from './processComparison'
+import ChatReferenceSourceView from '@/components/ChatReferenceSourceView.vue'
+import type { ReferenceSourceTarget } from '@/utils/referenceSources'
+import { comparisonRowGroups, metricLabel, type ProcessComparisonResult, type ProcessKind } from './processComparison'
 
 const props = defineProps<{
   result: ProcessComparisonResult
@@ -10,11 +12,11 @@ const props = defineProps<{
 const cases = computed(() => props.result.cases.map(entry => ({
   ...entry, groups: comparisonRowGroups(props.result.targets, entry),
 })))
-const resultHeading = ref<HTMLElement>()
 const imageError = ref('')
 const imageVisible = ref(false)
+const evidenceVisible = ref(false)
+const evidenceSource = shallowRef<ReferenceSourceTarget>()
 const figure = shallowRef<{ url: string; caption: string }>()
-defineExpose({ focusHeading: () => resultHeading.value?.focus() })
 onBeforeUnmount(closeImage)
 
 const sourceRoute = (source: { libraryId: string; knowledgeId: string }) => ({
@@ -27,6 +29,11 @@ function closeImage() {
   if (figure.value) URL.revokeObjectURL(figure.value.url)
   figure.value = undefined
   imageVisible.value = false
+}
+
+function openEvidence(source: ReferenceSourceTarget) {
+  evidenceSource.value = source
+  evidenceVisible.value = true
 }
 
 function openImage(image: { data: string; caption: string }) {
@@ -52,16 +59,45 @@ function openImage(image: { data: string; caption: string }) {
     <header class="ucip-panel comparison-panel">
       <div class="comparison-header">
         <div>
-          <h3 ref="resultHeading" tabindex="-1">{{ (process ?? result.process) === 'deposition' ? '成膜' : '刻蚀' }}历史案例（{{ result.cases.length }}）</h3>
-          <slot name="meta" />
+          <h3>{{ (process ?? result.process) === 'deposition' ? '成膜' : '刻蚀' }}历史案例（{{ result.cases.length }}）</h3>
         </div>
         <RouterLink v-if="source?.knowledgeId && (process ?? result.process) !== 'deposition'" class="source-link" :to="sourceRoute(source)">查看知识库文档</RouterLink>
       </div>
       <p v-if="result.message" class="muted" role="status">{{ result.message }}</p>
+      <details v-if="result.requirement" class="history-requirements">
+        <summary>查看提取的材料、样品条件和需求原文</summary>
+        <p>材料 {{ result.requirement.material }}</p>
+        <p v-if="result.requirement.conditions.length">样品与量测条件 {{ result.requirement.conditions.join(' · ') }}</p>
+        <p>{{ result.requirement.quote }}</p>
+      </details>
       <p v-if="result.targets.length && result.cases.length" class="muted">
         下表先核对客户要求，再列出该案例的补充实测。适用性需结合当前样品结构和试验条件确认。
       </p>
     </header>
+
+    <section v-if="result.followUp?.length" class="ucip-panel comparison-panel">
+      <h4>缺项补查</h4>
+      <p class="muted">以下实测按资料分别列出，适用性需结合各自试验条件确认。</p>
+      <ul class="follow-up-list">
+        <li v-for="item in result.followUp" :key="item.targetIndex">
+          <strong>{{ metricLabel(result.targets[item.targetIndex].id) }}</strong>
+          <span class="muted"> · {{ result.targets[item.targetIndex].quote }}</span>
+          <p v-if="item.status === 'not_searched'" class="muted">本轮未补查此项。</p>
+          <p v-else-if="item.status === 'unavailable'" class="comparison-message">部分补查资料暂不可用。</p>
+          <p v-else-if="!item.evidence.length" class="muted">仍缺少同条件的可核对实测。</p>
+          <div v-for="(entry, index) in item.evidence" :key="index" class="follow-up-evidence">
+            <p>{{ entry.quote }}</p>
+            <p v-if="entry.conditions" class="muted">{{ entry.conditions }}</p>
+            <p><strong :class="entry.judgment.tone">{{ entry.judgment.label }}</strong>
+              <span v-if="entry.judgment.detail" class="muted"> · {{ entry.judgment.detail }}</span>
+            </p>
+            <button type="button" class="source-link evidence-link" @click="openEvidence(entry.source)">
+              查看原文<span v-if="entry.source.title || entry.source.fileName"> · {{ entry.source.title || entry.source.fileName }}</span>
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
 
     <article v-for="{ item, groups, contextIssue } in cases" :key="item.id" class="ucip-panel comparison-panel">
       <h4>{{ item.materialLabel }} · {{ item.model }}</h4>
@@ -109,6 +145,9 @@ function openImage(image: { data: string; caption: string }) {
         <figcaption>{{ figure.caption }}</figcaption>
       </figure>
     </t-dialog>
+    <t-dialog v-model:visible="evidenceVisible" header="实测资料来源" width="min(960px, 92vw)" :footer="false" destroy-on-close>
+      <ChatReferenceSourceView v-if="evidenceVisible && evidenceSource" :target="evidenceSource" active />
+    </t-dialog>
   </div>
 </template>
 
@@ -123,6 +162,9 @@ p { margin: 8px 0 0; }
 .muted, .comparison-context, small { color: var(--muted); }
 .comparison-header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
 .source-link, summary { color: var(--teal); }
+.follow-up-list { display: grid; gap: 12px; padding-inline-start: 22px; }
+.follow-up-evidence { margin-top: 8px; padding-inline-start: 12px; border-inline-start: 2px solid var(--border); }
+.evidence-link { padding: 4px 0; border: 0; background: transparent; cursor: pointer; text-align: start; }
 summary { cursor: pointer; }
 .comparison-message, .warning { color: light-dark(#885020, #f1c180); }
 .positive { color: var(--teal); }

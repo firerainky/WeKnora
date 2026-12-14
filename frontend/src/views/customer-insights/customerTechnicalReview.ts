@@ -4,7 +4,7 @@ import { buildCustomerProfile, type CustomerActivity } from './customerProfile'
 import type { SalesReport } from './salesReports'
 import type { SemiconLead } from './semiconLeads'
 
-export type ManualRequirement = { kind: 'unrecorded' | 'hypothetical'; company: string; text: string }
+type ManualRequirement = { company: string; text: string }
 export type ReviewReference =
   | { kind: 'lead'; row: SemiconLead }
   | { kind: 'report'; row: SalesReport }
@@ -93,7 +93,7 @@ export function countReviewableDemands(company: ArchivedCompany) {
   return reviewTopics(company).filter(topic => !reviewBlocker(topic)).length
 }
 
-const manualTitle = (input: ManualRequirement) => input.kind === 'hypothetical' ? '手动输入 · 设想需求' : '手动输入 · 尚未录入的真实需求'
+const manualTitle = '手动录入'
 
 export function reviewDemandText(input: ReviewTopic | ManualRequirement) {
   return 'records' in input ? [input.title, ...input.conditions].join('\n') : input.text
@@ -106,7 +106,7 @@ export function reviewSearchQuery(input: ReviewTopic | ManualRequirement) {
 
 export type ReviewRequest = {
   subject: string
-  input_kind: 'archive' | ManualRequirement['kind']
+  input_kind: 'archive' | 'manual'
   saved_conditions?: string[]
   sources: QuoteSource[]
 }
@@ -126,14 +126,14 @@ export function prepareReview(input: ReviewTopic | ManualRequirement, capabiliti
       add(reference, `${activity.source.sheet} · 第 ${activity.source.row} 行`, reviewSourceExcerpt(activity))
     }
   } else {
-    add({ kind: 'manual', input }, manualTitle(input), input.text)
+    add({ kind: 'manual', input }, manualTitle, input.text)
   }
   for (const item of capabilities.filter(item => item.knowledge_id && item.content?.trim()).slice(0, 4)) {
     add({ kind: 'capability', item }, item.knowledge_filename || item.knowledge_title || '设备工艺资料', item.content || '')
   }
   const request: ReviewRequest = {
-    subject: 'records' in input ? clip(input.title, 300) : manualTitle(input),
-    input_kind: 'records' in input ? 'archive' : input.kind,
+    subject: 'records' in input ? clip(input.title, 300) : manualTitle,
+    input_kind: 'records' in input ? 'archive' : 'manual',
     ...('records' in input ? { saved_conditions: input.conditions.filter(hasConcreteReviewCondition).slice(0, 12).map(condition => clip(condition, 240)) } : {}),
     sources,
   }

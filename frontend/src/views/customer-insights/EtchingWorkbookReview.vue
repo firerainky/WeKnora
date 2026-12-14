@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { EtchingWorkbookCase } from './etchingWorkbookReview'
 
-const props = defineProps<{ cases: EtchingWorkbookCase[]; demand: string; sourceAvailable: boolean; hypothetical: boolean }>()
+const props = defineProps<{ cases: EtchingWorkbookCase[]; demand: string; sourceAvailable: boolean }>()
 const customerProcess = computed(() => props.demand.match(/\b(?:ICP|RIE|IBE)\s*(?:[干濕湿]法)?(?:刻蚀|蚀刻|etch(?:ing)?)/i)?.[0])
 const emit = defineEmits<{ source: [record: EtchingWorkbookCase] }>()
 const expandedRows = ref(new Set<number>())
@@ -35,9 +35,9 @@ watch(() => props.cases, () => expandedRows.value.clear())
         <div v-if="record.size"><dt>尺寸</dt><dd>{{ record.size }}</dd></div>
         <div v-if="record.carrier"><dt>载体</dt><dd>{{ record.carrier }}</dd></div>
       </dl>
-      <div class="case-table" tabindex="0" role="region" aria-label="客户要求与原表实测">
+      <div class="case-table" tabindex="0" role="region" aria-label="本次需求与原表实测">
         <table>
-          <thead><tr><th scope="col">指标</th><th scope="col">{{ hypothetical ? '假设指标' : '本次需求' }}</th><th scope="col">历史实测</th><th scope="col">数值核对</th></tr></thead>
+          <thead><tr><th scope="col">指标</th><th scope="col">本次需求</th><th scope="col">历史实测</th><th scope="col">数值核对</th></tr></thead>
           <tbody>
             <tr v-for="metric in record.metrics.filter(metric => metric.customer || expandedRows.has(record.row))" :key="metric.id">
               <th scope="row">{{ metric.label }}</th>

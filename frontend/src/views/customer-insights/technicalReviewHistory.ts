@@ -2,6 +2,7 @@ import { get, getDown, post } from '@/utils/request'
 import { archivePath, type ArchiveSnapshot } from './customerArchive'
 import type { ReviewReference, ReviewRequest, TechnicalReview } from './customerTechnicalReview'
 import type { EtchingWorkbookCase } from './etchingWorkbookReview'
+import type { ProcessKind } from './processComparison'
 import type { ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
 
 type ReviewSubject = {
@@ -10,8 +11,8 @@ type ReviewSubject = {
   demand: string
 }
 export type ReviewHistoryInput = ReviewSubject & (
-  | { kind: 'archive'; customerKey: string; snapshotId: string; inputVersion: string }
-  | { kind: Exclude<ReviewRequest['input_kind'], 'archive'>; customerKey?: never }
+  | { kind: 'archive'; customerKey: string; snapshotId: string; inputVersion: string; process?: never }
+  | { kind: 'manual'; customerKey?: never; process?: ProcessKind }
 )
 export type ReviewHistoryOutcome =
   | { status: 'completed' | 'partial'; review: TechnicalReview; references: ReviewReference[]; workbook?: EtchingWorkbookCase[]; notice?: string }
@@ -29,6 +30,7 @@ export type ReviewHistorySummary = Omit<ReviewSubject, 'demand'> & {
 }
 export type ReviewHistoryRecord = ReviewHistorySummary & {
   demand: string
+  process: ProcessKind | null
   outcome: ReviewHistoryOutcome | null
   archiveSource: ReviewArchiveSource | null
   workbookSaved: boolean
@@ -36,7 +38,7 @@ export type ReviewHistoryRecord = ReviewHistorySummary & {
 export type ReviewHistoryPage = { records: ReviewHistorySummary[]; more: boolean }
 
 export const reviewHistoryLabels = {
-  archive: '客户档案', unrecorded: '手动录入', hypothetical: '设想需求',
+  archive: '客户档案', manual: '手动录入',
   pending: '待完成', completed: '已完成', partial: '部分完成', failed: '生成失败', interrupted: '已中断',
 }
 
@@ -62,7 +64,7 @@ export async function readTechnicalReview(id: string) {
 
 export async function loadTechnicalReviewMeasurements(id: string, signal: AbortSignal) {
   return (await post<{ data: ReviewHistoricalMeasurements }>(
-    `${path}/${id}/historical-measurements`, {}, { timeout: 75_000, signal },
+    `${path}/${id}/historical-measurements`, {}, { timeout: 110_000, signal },
   )).data
 }
 

@@ -1,6 +1,6 @@
 import {
-  evaluate, hasTerm, measurements, metricLabel, normalize,
-  type HistoricalCase, type Measurement, type ProcessComparisonResult, type ProcessKind,
+  demandMeasurements, evaluate, hasTerm, metricLabel, normalize,
+  type ExtractedProcessDemand, type HistoricalCase, type Measurement, type ProcessComparisonResult, type ProcessKind,
 } from './processComparison'
 
 export type DepositionCase = HistoricalCase & {
@@ -28,8 +28,8 @@ export function depositionMaterials(demand: string) {
 }
 
 export function explicitProcess(demand: string): ProcessKind | 'mixed' | undefined {
-  const deposition = /成膜|(?<!再)沉积|溅射|蒸镀|\b(?:sputter\w*|(?<!re-)deposition|PVD|CVD|PECVD|LPCVD|ALD)\b/i.test(demand)
-  const etching = /刻蚀|蚀刻|\betch\w*\b/i.test(demand)
+  const deposition = /成膜|(?<!再)沉积|溅射|蒸镀|\b(?:sputter\w*|(?<!re-)deposition|PVD|CVD|PECVD|LPCVD|MOCVD|(?:PE)?ALD)\b/i.test(demand)
+  const etching = /刻蚀|蚀刻|エッチング|\b(?:etch\w*|RIE)\b/i.test(demand)
   return deposition ? etching ? 'mixed' : 'deposition' : etching ? 'etching' : undefined
 }
 
@@ -62,10 +62,10 @@ function observedMetric(target: Measurement, measured: Measurement[]) {
     ?? measured.find(({ id }) => target.id === 'filmUniformity' && id === 'filmWiw')
 }
 
-export function compareDepositionDemand(cases: DepositionCase[], demand: string, sourceUnavailable = false): ProcessComparisonResult {
+export function compareDepositionDemand(cases: DepositionCase[], demand: string, sourceUnavailable = false, extraction?: ExtractedProcessDemand): ProcessComparisonResult {
   const text = normalize(demand)
-  const targets = measurements(demand, 'deposition')
-  const materials = depositionMaterials(demand)
+  const targets = extraction?.targets ?? demandMeasurements(demand, 'deposition')
+  const materials = depositionMaterials(extraction?.material ?? demand)
   const matched = materials.length === 1 ? cases.filter(item => item.material === materials[0]) : []
   if (!matched.length) {
     const message = materials.length > 1 ? '检测到多个膜材料，请一次输入一种材料的要求。'

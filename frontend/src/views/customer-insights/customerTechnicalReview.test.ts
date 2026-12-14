@@ -24,11 +24,12 @@ test('a review uses the selected demand’s original records, excluding unrelate
   assert.doesNotMatch(request.sources[0].excerpt, /90°|模型摘要/)
 })
 
-test('manual hypotheticals are labeled and archived searches use the saved demand scope', () => {
+test('manual reviews use one input kind and archived searches use the saved demand scope', () => {
   const [topic] = reviewTopics(company)
-  const manual = { kind: 'hypothetical', company: '', text: company.leads[0].notes } as const
+  const manual = { company: '', text: company.leads[0].notes } as const
   const { request, references } = prepareReview(manual, [])
-  assert.equal(request.input_kind, 'hypothetical')
+  assert.equal(request.input_kind, 'manual')
+  assert.equal(request.sources[0].title, '手动录入')
   assert.equal(request.sources[0].kind, 'manual')
   assert.equal(references[0].kind, 'manual')
   assert.equal(reviewSearchQuery(manual), manual.text)
@@ -51,7 +52,7 @@ function row(label: string, quote: string, evidenceQuote: string, target: string
 
 test('review uses grounded citations and recalculates unit conversions and threshold judgments', () => {
   const rate = row('刻蚀速率', 'InP 刻蚀速率 ≥2.0 μm/min', 'NE550 InP 刻蚀速率 1762 nm/min', '≥2.0 μm/min', '1762 nm/min')
-  const { request } = prepareReview({ kind: 'unrecorded', company: '', text: rate.quote },
+  const { request } = prepareReview({ company: '', text: rate.quote },
     [{ knowledge_id: 'doc', content: rate.evidence!.quote }])
   const value = { requirements: [rate], questions: [] }
   const review = parseTechnicalReview(value, request.sources)
@@ -81,7 +82,7 @@ test('a capability RFQ cannot become a customer requirement or clarification que
   const lead = '金属➕酸化物➕DEGASのエッチング'
   const rfq = 'Temperature Uniformly Range<=20℃ TC wafer，17 points'
   const { request } = prepareReview(
-    { kind: 'unrecorded', company: '', text: lead },
+    { company: '', text: lead },
     [{ knowledge_id: 'doc', content: rfq }],
   )
   const input = reviewModelInput(request)
@@ -133,10 +134,10 @@ test('a vague saved scope stays blocked even when the linked report includes ano
 
 test('manual demand preflight rejects a generic interest or vague process direction', () => {
   for (const text of ['金属➕酸化物➕DEGASのエッチング', '想了解刻蚀设备', '预算250万元，项目进度50%']) {
-    assert.match(reviewBlocker({ kind: 'hypothetical', company: '', text }), /需补充/)
+    assert.match(reviewBlocker({ company: '', text }), /需补充/)
   }
   for (const text of ['InP 刻蚀速率 ≥2.0 μm/min', '蓝宝石刻蚀，客户要求均匀性 5%', '刻蚀后侧壁无沉积']) {
-    assert.equal(reviewBlocker({ kind: 'hypothetical', company: '', text }), '')
+    assert.equal(reviewBlocker({ company: '', text }), '')
   }
 })
 
@@ -195,7 +196,7 @@ test('refractive index requires the same material and wavelength for a unitless 
 
 test('context cannot borrow from another quote or extract Si out of SiO2', () => {
   const quote = 'SiO2 膜厚均匀性要求 ≤2%'
-  const { request } = prepareReview({ kind: 'unrecorded', company: '', text: quote }, [])
+  const { request } = prepareReview({ company: '', text: quote }, [])
   const result = parseTechnicalReview({
     requirements: [{ source_id: 1, label: '膜厚均匀性', quote, context: { material: 'Si', process: '溅射', metric: '膜厚均匀性' } }],
     questions: [],
@@ -206,7 +207,7 @@ test('context cannot borrow from another quote or extract Si out of SiO2', () =>
 
 test('a compatibility response truncated after the requirements retains only verifiable customer rows', () => {
   const text = '客户关注InP光电子器件ICP刻蚀工艺。重点需求：侧壁垂直度≥90°、片内均一性≤2%、刻蚀速率≥2.0 μm/min。'
-  const { request } = prepareReview({ kind: 'unrecorded', company: '', text }, [
+  const { request } = prepareReview({ company: '', text }, [
     { knowledge_id: 'original', content: '材料 InP，机台 NE550；实测刻蚀速率 1762 nm/min。' },
   ])
   const quotes = ['侧壁垂直度≥90°', '片内均一性≤2%', '刻蚀速率≥2.0 μm/min']
@@ -230,7 +231,7 @@ test('a truncated requirement never becomes a recovered row', () => {
 })
 
 test('only retrieved capability IDs may survive a failed citation as a reference', () => {
-  const { request } = prepareReview({ kind: 'hypothetical', company: '', text: '侧壁≥90°' }, [
+  const { request } = prepareReview({ company: '', text: '侧壁≥90°' }, [
     { knowledge_id: 'reference', content: 'NE550 侧壁：70～90˚' },
   ])
   const parse = (source_id: number) => parseTechnicalReview({

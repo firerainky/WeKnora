@@ -1,3 +1,5 @@
+import type { ReferenceSourceTarget } from '../../utils/referenceSources'
+
 export const etchingEvidenceFilename = '刻蚀数据（含图片）.md'
 
 const etchingDefinitions = [
@@ -29,9 +31,10 @@ const depositionDefinitions = [
 
 const definitions = [...etchingDefinitions, ...depositionDefinitions]
 type Definition = typeof definitions[number]
-type MetricId = Definition['id']
+export type MetricId = Definition['id']
 export type ProcessKind = 'etching' | 'deposition'
 export type Measurement = { id: MetricId; quote: string; value: string; ratio?: string }
+export type ExtractedProcessDemand = { quote: string; material: string; conditions: string[]; targets: Measurement[] }
 type Figure = { caption: string; data: string }
 export type CaseSource = { libraryId: string; knowledgeId: string; page: number; reference: string }
 export type HistoricalCase = {
@@ -41,11 +44,18 @@ export type HistoricalCase = {
 type Interval = { lo: number; hi: number; loClosed: boolean; hiClosed: boolean }
 type Judgment = { label: string; tone: 'positive' | 'warning' | 'neutral'; detail?: string }
 export type ComparisonRow = { id: string; label: string; target: string; observed: string; judgment: Judgment }
+export type EtchingFollowUp = {
+  targetIndex: number
+  status: 'checked' | 'unavailable' | 'not_searched'
+  evidence: { quote: string; conditions?: string; judgment: Judgment; source: ReferenceSourceTarget & { chunkId: string }; revision: number }[]
+}
 export type ProcessComparisonResult = {
   process?: ProcessKind
+  requirement?: Omit<ExtractedProcessDemand, 'targets'>
   cases: { item: HistoricalCase; rows: ComparisonRow[]; size: string; contextIssue: boolean; rank: number }[]
   targets: Measurement[]
   message: string
+  followUp?: EtchingFollowUp[]
 }
 
 const ratioPattern = /\b([a-z][a-z0-9.+-]*)\s*\/\s*([a-z][a-z0-9.+-]*)(?![a-z0-9.+-])/i
@@ -103,6 +113,12 @@ export function measurements(text: string, process: ProcessKind = 'etching'): Me
       return [{ id: definition.id, quote, value: ambiguous || qualified ? '' : (value || ''), ratio: ratio ? `${ratio[1]}/${ratio[2]}` : undefined }]
     })
   })
+}
+
+export const isRequirementClause = (text: string) => !/无需|不要求|不作要求|不限定|不限|仅供参考|\bnot required\b/i.test(text)
+
+export function demandMeasurements(demand: string, process: ProcessKind = 'etching') {
+  return measurements(demand, process).filter(metric => isRequirementClause(metric.quote))
 }
 
 function image(line: string, caption: string): Figure[] {
@@ -195,6 +211,43 @@ function numericInterval(value: string, unit: Definition['unit'], target: boolea
   return { lo, hi: lo, loClosed: true, hiClosed: true }
 }
 
+export function extractQuotedTarget(process: ProcessKind, id: unknown, quote: string, threshold: string): Measurement | undefined {
+  const active = process === 'etching' ? etchingDefinitions : depositionDefinitions
+  const definition = active.find(metric => metric.id === id)
+  if (!definition || !quote.includes(threshold)) return
+  const recognized = measurements(quote, process)
+  const named = recognized.filter(metric => metric.id === definition.id)
+  if (named.length !== 1 || recognized.some(metric => metric.id !== definition.id)) return
+  if (!isRequirementClause(quote)) return
+  if (!threshold) return named[0].value ? undefined : { ...named[0], quote }
+  // Preserve the whole threshold and read bounds from the quote, including suffix notation.
+  let value = normalize(threshold.trim().replace(/不小于/g, '≥').replace(/不大于/g, '≤'))
+    .replace(/纳米/g, 'nm').replace(/微米/g, 'μm').replace(/毫米/g, 'mm').replace(/分钟/g, 'min').replace(/秒/g, 's')
+    .replace(/^(?:at least|no less than)\s+/i, '≥').replace(/^(?:at most|no more than)\s+/i, '≤')
+    .replace(/^(?:greater than|more than)\s+/i, '>').replace(/^(?:less than|below)\s+/i, '<')
+  const suffix = /\s*(以上|以下|以内)$/.exec(value)
+  if (suffix) value = (suffix[1] === '以上' ? '≥' : '≤') + value.slice(0, suffix.index).trim()
+  const parsed = numericInterval(value, definition.unit, true)
+  if (!parsed && !numericInterval(value, definition.unit, false)) return
+  const direct = named[0].value && numericInterval(named[0].value, definition.unit, true)
+  if (direct && (!parsed || contrast(direct, parsed) !== 'within' || contrast(parsed, direct) !== 'within')) return
+  if (!direct) {
+    const prose = normalize(quote)
+    const exactThreshold = normalize(threshold)
+    // When the ordinary parser cannot bind a threshold, require a single, bounded
+    // expression and exclude text that could change the meaning of that number.
+    const thresholdAt = prose.indexOf(exactThreshold)
+    const remaining = prose.slice(0, thresholdAt) + prose.slice(thresholdAt + exactThreshold.length)
+    const before = prose.slice(0, thresholdAt)
+    const after = prose.slice(thresholdAt + exactThreshold.length)
+    if (thresholdAt < 0 || /[\d.]$/.test(before) || /^[\d.]|^\s*-\s*\d/.test(after)
+      || /[<>≤≥=±~]|\d\s*(?:[nμ]m|mm|å|%|°|[μm]?ω)|不小于|不大于|以上|以下|以内|上下|偏差|容差|大约|左右|\b(?:at least|at most|less than|more than)\b/i.test(remaining)) return
+    if (/^=/.test(value) && !/^\s*[=＝]/.test(threshold)) return
+  }
+  if (definition.id === 'selectivity' && !named[0].ratio) return
+  return { id: definition.id, quote, value, ratio: named[0].ratio }
+}
+
 function contrast(wanted: Interval, observed: Interval) {
   const order = (a: number, b: number) => a === b || Math.abs(a - b) <= Math.max(1, Math.abs(a), Math.abs(b)) * 1e-12
     && Number.isFinite(a) && Number.isFinite(b) ? 0 : Math.sign(a - b)
@@ -211,6 +264,10 @@ function contrast(wanted: Interval, observed: Interval) {
 
 export function metricLabel(id: MetricId) {
   return definitions.find(metric => metric.id === id)!.label
+}
+
+export function processMetricCatalog(process: ProcessKind) {
+  return (process === 'etching' ? etchingDefinitions : depositionDefinitions).map(({ id, label }) => [id, label])
 }
 
 export function comparisonRowGroups(
@@ -267,11 +324,34 @@ export function evaluate(target: Measurement, actual: Measurement | undefined, c
   return { label: numerical, tone: outcome === 'within' ? 'positive' : 'warning' }
 }
 
-export function compareEtchingDemand(cases: HistoricalCase[], demand: string): ProcessComparisonResult {
+export function hasComparableEtchingValue(target: Measurement, actual: Measurement) {
+  const definition = etchingDefinitions.find(metric => metric.id === target.id)
+  if (!definition || target.id !== actual.id || !numericInterval(target.value, definition.unit, true)
+    || !numericInterval(actual.value, definition.unit, false)) return false
+  if (target.id === 'selectivity' && (!target.ratio || target.ratio.toLowerCase() !== actual.ratio?.toLowerCase())) return false
+  const sigma = /([1-3])\s*(?:σ|sigma)/i.exec(normalize(target.quote))?.[1]
+  return !sigma || sigma === /([1-3])\s*(?:σ|sigma)/i.exec(normalize(actual.quote))?.[1]
+}
+
+export function readEtchingMeasurementStatement(value: string): Measurement | undefined {
+  const line = normalize(value.trim().replace(/[。.]$/, ''))
+  const parsed = measurements(line)
+  if (parsed.length !== 1 || !parsed[0].value || parsed[0].quote !== line) return
+  const [metric] = parsed
+  const definition = etchingDefinitions.find(item => item.id === metric.id)
+  if (!definition || !new RegExp(`^(?:${definition.aliases})`, 'i').test(line) || !line.endsWith(metric.value)) return
+  return metric
+}
+
+export function etchingModels(text: string) {
+  return [...normalize(text).matchAll(/\b(?:NE[ -]?\d+[a-z]*|NLD[ -]?\d+[a-z]*|uGmni[ -]?\d+[a-z]*)\b/gi)].map(match => match[0])
+}
+
+export function compareEtchingDemand(cases: HistoricalCase[], demand: string, extraction?: ExtractedProcessDemand): ProcessComparisonResult {
   const text = normalize(demand)
-  const targets = measurements(demand)
+  const targets = extraction?.targets ?? demandMeasurements(demand)
   // A slash-qualified mask or stop layer is context, not a second etch-material request.
-  const materialText = text.replace(
+  const materialText = normalize(extraction?.material ?? demand).replace(
     /(\b[a-z][a-z0-9.+-]*)\s*\/\s*[a-z][a-z0-9.+-]*(?=\s*(?:[<>≤≥=]|选择比|selectivity))/gi, '$1',
   )
   const matched = cases.filter(item => [
@@ -283,8 +363,7 @@ export function compareEtchingDemand(cases: HistoricalCase[], demand: string): P
       : '当前没有找到同材料的刻蚀案例。可以在需求里写出被刻材料，例如 InP、P-GaN、TFLN 或 PZT。' }
   }
   const modelKey = (model: string) => model.replace(/[^a-z0-9]/gi, '').toLowerCase()
-  const requestedModels = [...text.matchAll(/\b(?:NE[ -]?\d+[a-z]*|NLD[ -]?\d+[a-z]*|uGmni[ -]?\d+[a-z]*)\b/gi)]
-    .map(match => modelKey(match[0]))
+  const requestedModels = etchingModels(text).map(modelKey)
   const requestedCarrier = /晶圆|晶圓|\bwafer\b/i.test(text) ? 'wafer' : /裸片|\bchip\b|\bdie\b/i.test(text) ? 'chip' : ''
   const results = matched.map(item => {
     const size = compareSize(text, item.configuration)

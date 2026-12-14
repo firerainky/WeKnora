@@ -7,7 +7,7 @@ export type ReviewHistoricalEntry = { process: ProcessKind } & (
   | (ComparisonSource & { result: ProcessComparisonResult; error?: never })
   | { result?: never; error: string }
 )
-export type ReviewHistoricalMeasurements = { entries: ReviewHistoricalEntry[]; ambiguous: boolean }
+export type ReviewHistoricalMeasurements = { entries: ReviewHistoricalEntry[]; ambiguous: boolean; method?: 'model' | 'rules' }
 
 export function reviewProcessDemands(demand: string): { groups: ProcessDemand[]; ambiguous: boolean } {
   const text = normalize(demand)
@@ -37,21 +37,22 @@ export function reviewProcessDemands(demand: string): { groups: ProcessDemand[];
   return { groups, ambiguous }
 }
 
-export function hasHistoricalMeasurement(
+export function findHistoricalTarget(
   entries: ReviewHistoricalEntry[], requirement: { label: string; quote: string; context?: { process?: string } | null },
 ) {
   const kind = explicitProcess(normalize(requirement.context?.process ?? ''))
-  const matches = entries.flatMap(({ process, result }) => {
+  const matches = entries.flatMap(({ process, result }, group) => {
     if (!result || (kind && kind !== process)) return []
     const named = new Set(measurements(requirement.label, process).map(metric => metric.id))
     const parsed = measurements(requirement.quote, process)
       .filter(metric => named.size ? named.has(metric.id) : true)
-    if (parsed.length !== 1 || !parsed[0].value) return []
+    if (parsed.length !== 1) return []
     const [metric] = parsed
-    return result.targets.flatMap((target, index) => target.id === metric.id && target.value === metric.value
+    return result.targets.flatMap((target, index) => target.id === metric.id && target.value &&
+      (target.value === metric.value || normalize(target.quote) === normalize(metric.quote))
       && (target.ratio ?? '').toLowerCase() === (metric.ratio ?? '').toLowerCase()
       && normalize(target.quote).includes(normalize(metric.quote))
-      ? [result.cases.some(({ rows }) => rows[index]?.observed)] : [])
+      ? [{ group, index }] : [])
   })
-  return matches.length === 1 && matches[0]
+  if (matches.length === 1) return matches[0]
 }

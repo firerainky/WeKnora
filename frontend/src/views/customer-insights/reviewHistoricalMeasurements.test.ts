@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { compareEtchingDemand, readEtchingCaseDocument } from './processComparison'
-import { hasHistoricalMeasurement, reviewProcessDemands } from './reviewHistoricalMeasurements'
+import { findHistoricalTarget, reviewProcessDemands } from './reviewHistoricalMeasurements'
+import { buildTechnicalReviewRows } from './technicalReviewRows'
 
 test('keeps all conditions for a single process and skips unrelated requirements', () => {
   const etching = '6 英寸 PZT 刻蚀，速率 >70 nm/min，膜厚 200 nm'
@@ -25,14 +26,38 @@ test('assigns each metric and material to its own process in a mixed demand', ()
   assert.deepEqual(reviewProcessDemands('PZT 刻蚀和成膜，WIW 2%'), { groups: [], ambiguous: true })
 })
 
-test('redirects a requirement only when the historical table has the same target and a measured value', () => {
+test('matches the unique target even when its measurement is missing', () => {
   const quote = '刻蚀速率 >70 nm/min'
   const result = compareEtchingDemand(readEtchingCaseDocument([
     '## PZT｜NE550', '- 机台 6 英寸', '### 历史实测', '- 刻蚀速率 100 nm/min',
   ].join('\n')), `PZT 刻蚀，${quote}；刻蚀深度 ≥100 nm`)
   const entries = [{ process: 'etching' as const, libraryId: 'library', knowledgeId: 'source', result }]
-  assert.ok(hasHistoricalMeasurement(entries, { label: '刻蚀速率', quote }))
-  assert.equal(hasHistoricalMeasurement(entries, { label: '刻蚀深度', quote: '刻蚀深度 ≥100 nm' }), false)
-  assert.equal(hasHistoricalMeasurement(entries, { label: '刻蚀速率', quote: '刻蚀速率 >75 nm/min' }), false)
-  assert.equal(hasHistoricalMeasurement(entries, { label: '刻蚀速率', quote, context: { process: '成膜' } }), false)
+  assert.deepEqual(findHistoricalTarget(entries, { label: '刻蚀速率', quote }), { group: 0, index: 0 })
+  assert.deepEqual(findHistoricalTarget(entries, { label: '刻蚀深度', quote: '刻蚀深度 ≥100 nm' }), { group: 0, index: 1 })
+  assert.equal(findHistoricalTarget(entries, { label: '刻蚀速率', quote: '刻蚀速率 >75 nm/min' }), undefined)
+  assert.equal(findHistoricalTarget(entries, { label: '刻蚀速率', quote, context: { process: '成膜' } }), undefined)
+  assert.equal(findHistoricalTarget([...entries, ...entries], { label: '刻蚀速率', quote }), undefined)
+})
+
+test('the result shows one row per requested metric with historical and capability sources together', () => {
+  const quote = '刻蚀速率 ≥70 nm/min'
+  const demand = `PZT 刻蚀，${quote}、侧壁垂直度≥90°`
+  const cases = readEtchingCaseDocument([
+    '## PZT｜NE550', '### 历史实测', '- 刻蚀速率 100 nm/min',
+    '## PZT｜NE780', '### 历史实测', '- 刻蚀速率 60 nm/min',
+  ].join('\n'))
+  const result = compareEtchingDemand(cases, demand)
+  const entries = [{ process: 'etching' as const, libraryId: 'library', knowledgeId: 'source', result }]
+  const requirements = [
+    { label: '刻蚀速率', quote, source_id: 1, evidence: { source_id: 2, model: 'NE550', quote: '规格', conditions: '待确认' } },
+    { label: '侧壁垂直度', quote: '侧壁垂直度≥90°', source_id: 1 },
+    { label: '重复性', quote: '需确认批次重复性', source_id: 1 },
+  ]
+  const rows = buildTechnicalReviewRows(entries, requirements)
+  assert.deepEqual(rows.map(row => row.label), ['刻蚀速率', '侧壁垂直度', '重复性'])
+  assert.equal(rows[0].target, '≥70 nm/min')
+  assert.deepEqual(rows[0].readings.map(reading => reading.value), ['100 nm/min', '60 nm/min'])
+  assert.equal(rows[0].judgment.label, '实测结论不一')
+  assert.equal(rows[0].requirements[0].evidence?.source_id, 2)
+  assert.equal(rows[1].judgment.label, '缺实测')
 })

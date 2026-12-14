@@ -8,15 +8,23 @@ import (
 
 func TestTechnicalReviewSourcesAcceptManualWithoutCustomerArchive(t *testing.T) {
 	req := technicalReviewRequest{
-		InputKind: "hypothetical",
+		InputKind: "manual",
 		Sources: []briefSource{
-			{ID: 1, Kind: "manual", Title: "设想需求", Excerpt: "InP 刻蚀，刻蚀速率 ≥2.0 μm/min。"},
+			{ID: 1, Kind: "manual", Title: "手动录入", Excerpt: "InP 刻蚀，刻蚀速率 ≥2.0 μm/min。"},
 			{ID: 2, Kind: "capability", Title: "工艺资料", Excerpt: "NE550 InP 刻蚀实测 1762 nm/min。"},
 		},
 	}
 	sources, err := technicalReviewSources(req)
 	require.NoError(t, err)
 	require.Equal(t, "manual", sources[1].Kind)
+	require.Equal(t, "manual", req.modelInput().InputKind)
+
+	for _, legacyKind := range []string{"unrecorded", "hypothetical"} {
+		req.InputKind = legacyKind
+		_, err = technicalReviewSources(req)
+		require.NoError(t, err)
+		require.Equal(t, "manual", req.modelInput().InputKind)
+	}
 
 	req.InputKind = "archive"
 	_, err = technicalReviewSources(req)
@@ -25,6 +33,7 @@ func TestTechnicalReviewSourcesAcceptManualWithoutCustomerArchive(t *testing.T) 
 	req.Sources[0].Kind = "report"
 	_, err = technicalReviewSources(req)
 	require.NoError(t, err)
+	require.Equal(t, "archive", req.modelInput().InputKind)
 }
 
 func TestTechnicalReviewRequiresVerbatimEvidenceAndMeasurement(t *testing.T) {
@@ -84,7 +93,7 @@ func TestTechnicalReviewRejectsVagueDemandEvenWithDetailedReference(t *testing.T
 	req.SavedConditions = []string{"蓝宝石刻蚀目标深度 70 μm"}
 	require.True(t, req.hasReviewableDemand())
 
-	req.InputKind = "hypothetical"
+	req.InputKind = "manual"
 	req.Sources[0] = briefSource{ID: 1, Kind: "manual", Excerpt: "请推荐一台刻蚀设备"}
 	require.False(t, req.hasReviewableDemand())
 	req.Sources[0].Excerpt = "InP 刻蚀速率 ≥2.0 μm/min"

@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
-import type { KnowledgeReferenceLike } from '@/utils/referenceSources'
+import type { KnowledgeReferenceLike, ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { ArchivedCompany } from './customerArchive'
 import type { Evidence } from './customerBrief'
 import { visibleDemandConditions } from './customerDemands'
 import EtchingWorkbookReview from './EtchingWorkbookReview.vue'
-import ProcessComparisonResults from './ProcessComparisonResults.vue'
 import type { EtchingWorkbookCase, EtchingWorkbookSource } from './etchingWorkbookReview'
-import { hasHistoricalMeasurement, type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
+import { reviewProcessDemands, type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
+import type { ProcessKind } from './processComparison'
 import {
-  prepareReview, reviewBlocker, reviewContextFields, reviewContextIssue, reviewDemandText, reviewJudgment, reviewSearchQuery, reviewSourceExcerpt, reviewTopics,
-  type ManualRequirement, type ReviewReference, type TechnicalReview,
+  prepareReview, reviewBlocker, reviewDemandText, reviewSearchQuery, reviewSourceExcerpt, reviewTopics,
+  type ReviewReference,
 } from './customerTechnicalReview'
+import { buildTechnicalReviewRows, reviewEvidenceCondition } from './technicalReviewRows'
 import { useTechnicalReview } from './customerTechnicalReviewGenerator'
 import {
   finishTechnicalReview, listTechnicalReviews, loadTechnicalReviewMeasurements, readTechnicalReview, readTechnicalReviewWorkbook,
@@ -48,17 +49,20 @@ const selectedSources = computed(() => selectedTopic.value?.records.map(record =
   excerpt: reviewSourceExcerpt(record),
   row: record.source,
 })) ?? [])
-const manualKind = ref<ManualRequirement['kind']>('unrecorded')
 const manualCompany = ref('')
 const manualText = ref('')
+const manualProcess = ref<ProcessKind | ''>('')
 const reviewInput = computed(() => props.company ? selectedTopic.value : {
-  kind: manualKind.value, company: manualCompany.value.trim(), text: manualText.value.trim(),
+  company: manualCompany.value.trim(), text: manualText.value.trim(),
 })
 const blocker = computed(() => {
   const input = reviewInput.value
   return input && ('records' in input || input.text) ? reviewBlocker(input) : ''
 })
-const ready = computed(() => !!reviewInput.value && !blocker.value && (!!props.company || !!manualText.value.trim()))
+const canCompare = computed(() => !props.company && !!manualText.value.trim() &&
+  (!!manualProcess.value || reviewProcessDemands(manualText.value).groups.length > 0))
+const ready = computed(() => props.company ? !!selectedTopic.value && !blocker.value
+  : !!manualText.value.trim() && (!blocker.value || canCompare.value))
 const latest = ref<ReviewHistoryOutcome>()
 const latestId = ref('')
 const historical = ref<ReviewHistoricalMeasurements>()
@@ -93,10 +97,6 @@ const modelOutcome = computed(() => {
   return (outcome?.status === 'completed' || outcome?.status === 'partial') && outcome.review ? outcome : undefined
 })
 const result = computed(() => modelOutcome.value?.review)
-const searchNotice = computed(() => {
-  const outcome = shownOutcome.value
-  return outcome?.status === 'completed' || outcome?.status === 'partial' ? outcome.notice : undefined
-})
 const references = computed<ReviewReference[]>(() => modelOutcome.value?.references ?? [])
 const workbookCases = computed(() => {
   const outcome = shownOutcome.value
@@ -104,40 +104,33 @@ const workbookCases = computed(() => {
 })
 const workbookSourceAvailable = computed(() => !!detail.value?.workbookSaved)
 const demandText = computed(() => detail.value?.demand ?? (reviewInput.value ? reviewDemandText(reviewInput.value) : ''))
-const historicalReviewId = computed(() => shownOutcome.value && shownOutcome.value.status !== 'interrupted'
-  ? (detail.value?.id || latestId.value) : '')
+const historicalReviewId = computed(() => detail.value
+  ? (shownOutcome.value && shownOutcome.value.status !== 'interrupted' ? detail.value.id : '')
+  : latestId.value)
 
-const manualSource = computed(() => references.value.find(reference => reference.kind === 'manual'))
-const retrievedSources = computed(() => references.value.flatMap((reference, index) =>
-  reference.kind === 'capability' && reference.item.knowledge_id ? [{ id: index + 1, item: reference.item }] : [],
-))
-const isHypothetical = computed(() => (detail.value?.kind ?? manualKind.value) === 'hypothetical' && (!!detail.value || !props.company))
-const rows = computed(() => result.value?.requirements.map(requirement =>
-  ({
-    ...requirement,
-    inHistorical: hasHistoricalMeasurement(historical.value?.entries ?? [], requirement),
-    judgment: reviewJudgment(requirement),
-    contextIssue: reviewContextIssue(requirement),
-  })) ?? [])
-const citedRowCount = computed(() => rows.value.filter(row => row.evidence || row.inHistorical).length)
-const firstUnverifiedSource = computed(() => rows.value.find(row => row.related_source_id)?.related_source_id)
+const rows = computed(() => buildTechnicalReviewRows(historical.value?.entries ?? [], result.value?.requirements ?? []))
+const expandedRow = ref('')
+const historicalFailures = computed(() => historical.value?.entries.filter(entry => entry.error) ?? [])
+const measurementsPending = computed(() => historicalLoading.value || !!historicalError.value || historicalFailures.value.length > 0)
+const backgroundCases = computed(() => historical.value?.entries.flatMap(entry => {
+  if (!entry.result || entry.result.targets.length) return []
+  const { libraryId, knowledgeId } = entry
+  return entry.result.cases.map(({ item }) => ({ item, document: item.source ?? { libraryId, knowledgeId } }))
+}) ?? [])
 
-function sharedContext(contexts: (NonNullable<TechnicalReview['requirements'][number]['context']> | null | undefined)[]) {
-  return reviewContextFields
-    .filter(field => field.key !== 'metric' && contexts[0]?.[field.key] &&
-      contexts.every(context => context?.[field.key] === contexts[0]?.[field.key]))
-    .map(field => ({ ...field, value: contexts[0]?.[field.key] }))
+function sourceRoute(source: { libraryId: string; knowledgeId: string }) {
+  return {
+    name: 'knowledgeBaseDetail', params: { kbId: source.libraryId }, query: { knowledge_id: source.knowledgeId },
+  }
 }
 
-const sharedDemandContext = computed(() => sharedContext(rows.value.map(row => row.context)))
-const sharedEvidenceContext = computed(() => sharedContext(rows.value.flatMap(row => !row.inHistorical && row.evidence ? [row.evidence.context] : [])))
-type RowScope = TechnicalReview['requirements'][number]['context']
-function rowContext(context: RowScope, shared: ReturnType<typeof sharedContext>) {
-  return reviewContextFields.filter(field => field.key !== 'metric' && context?.[field.key] &&
-    !shared.some(common => common.key === field.key))
-    .map(field => `${field.label} ${context?.[field.key]}`).join(' · ')
+function openHistoricalExcerpt(source: ReferenceSourceTarget) {
+  emit('capabilitySource', {
+    knowledge_id: source.knowledgeId, knowledge_base_id: source.knowledgeBaseId, source_chunk_id: source.chunkId,
+    knowledge_title: source.title, knowledge_filename: source.fileName, content: source.content,
+    source_locators: source.locators, chunk_type: source.chunkType,
+  })
 }
-
 
 function referenceName(id: number) {
   const reference = references.value[id - 1]
@@ -176,8 +169,12 @@ function clearResult() {
   previewError.value = ''
 }
 
-watch([() => selectedTopic.value?.key, manualKind, manualCompany, manualText], clearResult)
-watch(historicalReviewId, id => { void loadHistorical(id) }, { flush: 'sync' })
+watch([() => selectedTopic.value?.key, manualCompany, manualText, manualProcess], clearResult)
+watch(historicalReviewId, id => {
+  historical.value = undefined
+  expandedRow.value = ''
+  void loadHistorical(id)
+}, { flush: 'sync' })
 onMounted(() => {
   void loadHistory()
   void restorePendingOutcomes()
@@ -190,7 +187,6 @@ onBeforeUnmount(() => {
 
 async function loadHistorical(id = historicalReviewId.value) {
   historicalRequest?.abort()
-  historical.value = undefined
   historicalError.value = ''
   historicalLoading.value = !!id
   if (!id) return
@@ -295,11 +291,13 @@ function reviewError(failure: unknown, fallback: string) {
 }
 
 async function buildReview() {
-  if (!ready.value || request || saving.value || detailLoading.value || props.sourcesLoading) return
+  if (!ready.value || request || saving.value || detailLoading.value || historicalLoading.value || props.sourcesLoading) return
   const input = reviewInput.value
   if (!input) return
   const company = props.company
   const snapshotId = props.snapshotId
+  const process = manualProcess.value || undefined
+  const clarification = blocker.value
   clearResult()
   const controller = new AbortController()
   request = controller
@@ -314,12 +312,17 @@ async function buildReview() {
       registration = { kind: 'archive', customerKey: company.key, company: company.name,
         snapshotId, inputVersion: company.inputVersion, title: input.title, demand }
     } else {
-      registration = { kind: input.kind, company: input.company, title: demand.split('\n', 1)[0].trim().slice(0, 80), demand }
+      registration = { kind: 'manual', company: input.company, title: demand.split('\n', 1)[0].trim().slice(0, 80), demand, process }
     }
     saved = await startTechnicalReview(registration)
     const id = saved.id
     if (!disposed) history.value = [saved, ...history.value.filter(row => row.id !== id)]
     if (controller.signal.aborted) return
+    latestId.value = id
+    if (clarification) {
+      outcome = { status: 'partial', review: { requirements: [], questions: [clarification] }, references: [] }
+      return
+    }
     status.value = '正在检索设备工艺能力库…'
     const capabilities = await props.searchCapabilities(reviewSearchQuery(input))
     if (controller.signal.aborted) return
@@ -337,10 +340,7 @@ async function buildReview() {
     if (saved) {
       if (!controller.signal.aborted) status.value = '正在保存初审记录…'
       await saveOutcome({ id: saved.id, owner, customerKey: saved.customerKey, title: saved.title, outcome })
-      if (!controller.signal.aborted) {
-        latest.value = outcome
-        latestId.value = saved.id
-      }
+      if (!controller.signal.aborted) latest.value = outcome
     }
     request = undefined
     if (!disposed) status.value = ''
@@ -356,6 +356,7 @@ async function buildReview() {
       <p class="source-meta">
         {{ new Date(detail.createdAt).toLocaleString('zh-CN') }} · {{ reviewHistoryLabels[detail.kind] }} · {{ reviewHistoryLabels[detail.status] }}
         <template v-if="detail.company"> · {{ detail.company }}</template>
+        <template v-if="detail.process"> · {{ detail.process === 'etching' ? '刻蚀' : '成膜' }}</template>
       </p>
       <details class="review-original" :open="!result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>
@@ -367,6 +368,7 @@ async function buildReview() {
       <p v-else-if="!result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
     </section>
     <section v-else class="review-card review-input">
+      <h2>技术初审</h2>
       <form @submit.prevent="buildReview">
         <template v-if="company && selectedTopic">
           <div class="review-controls">
@@ -396,15 +398,16 @@ async function buildReview() {
         <template v-else>
           <div class="review-controls">
             <label>
-              <span>需求类型</span>
-              <select v-model="manualKind">
-                <option value="unrecorded">尚未录入的真实需求</option>
-                <option value="hypothetical">设想需求</option>
-              </select>
-            </label>
-            <label>
               <span>客户名称（选填）</span>
               <input v-model="manualCompany" maxlength="120" />
+            </label>
+            <label>
+              <span>工艺</span>
+              <select v-model="manualProcess">
+                <option value="">自动识别</option>
+                <option value="etching">刻蚀</option>
+                <option value="deposition">成膜</option>
+              </select>
             </label>
           </div>
           <label class="manual-text">
@@ -413,9 +416,10 @@ async function buildReview() {
               placeholder="填写应用、材料或工艺，再补充可对照的指标或具体问题。例如 6 英寸蓝宝石刻蚀，目标深度 70 μm。" />
           </label>
         </template>
-        <p v-if="blocker" class="muted" role="status">暂不初审。{{ blocker }}</p>
-        <t-button v-if="!company || selectedTopic" type="submit" theme="primary" :loading="!!status" :disabled="!ready || sourcesLoading || saving || detailLoading">
-          {{ result || workbookCases.length ? '重新生成初审结果' : '生成初审结果' }}
+        <p v-if="blocker" class="muted" role="status">{{ canCompare ? '可先查看历史案例。' : '暂不初审。' }}{{ blocker }}</p>
+        <t-button v-if="!company || selectedTopic" type="submit" theme="primary"
+          :loading="!!status || historicalLoading" :disabled="!ready || sourcesLoading || saving || detailLoading">
+          {{ latestId ? '重新生成初审' : '生成初审' }}
         </t-button>
       </form>
       <p v-if="status" class="muted" role="status">{{ status }}</p>
@@ -428,118 +432,101 @@ async function buildReview() {
       <t-button variant="outline" :disabled="!!status || saving" @click="saveOutcome(record)">重试保存结果</t-button>
     </section>
     <p v-if="previewError" class="error" role="alert">{{ previewError }}</p>
-    <p v-if="searchNotice && !result" class="review-card" role="status">{{ searchNotice }}</p>
-    <template v-if="result">
-      <section class="review-card" aria-label="技术初审结果">
-        <h2>需求与证据核对</h2>
-        <p v-if="manualSource" class="source-meta">
-          手动输入 · {{ isHypothetical ? '设想需求（指标为假设）' : '尚未录入的真实需求' }}
-          <template v-if="manualSource.input.company"> · {{ manualSource.input.company }}</template>
-        </p>
-        <details v-if="manualSource && !detail" class="review-original">
-          <summary>查看完整手动需求原文</summary>
-          <p class="quote">{{ manualSource.input.text }}</p>
-        </details>
-        <p v-if="result.partial_response" class="muted" role="status">模型输出提前结束。已保留通过原文核对的完整项目，结果可能不完整。</p>
-        <p v-else-if="result.needs_clarification" class="muted" role="status">请先确认待补充的技术信息。以下仅展示有原文依据的要求。</p>
-        <p v-if="searchNotice" class="muted">{{ searchNotice }}</p>
-        <p v-if="!rows.length" class="muted">现有输入中没有可明确提取的要求，请核对下方问题。</p>
-        <template v-else>
-          <p class="muted">已提取 {{ rows.length }} 项需求，{{ citedRowCount }} 项有可核对的证据。</p>
-          <p v-if="sharedDemandContext.length" class="review-context-note">
-            <strong>客户共用条件</strong> {{ sharedDemandContext.map(field => `${field.label} ${field.value}`).join(' · ') }}
-          </p>
-          <p v-if="sharedEvidenceContext.length" class="review-context-note">
-            <strong>证据共用条件</strong> {{ sharedEvidenceContext.map(field => `${field.label} ${field.value}`).join(' · ') }}
-          </p>
-          <div class="review-table" tabindex="0" role="region" aria-label="技术初审对照表">
-          <table>
-            <thead><tr>
-              <th scope="col">{{ isHypothetical ? '假设指标' : '需求及原文' }}</th>
-              <th scope="col">技术证据及适用条件</th>
-              <th scope="col">初审判断</th>
-            </tr></thead>
-            <tbody>
-              <tr v-for="(row, index) in rows" :key="index">
+    <article v-if="result || historicalReviewId" class="review-card review-results" aria-labelledby="review-result-heading">
+      <h2 id="review-result-heading">初审结果</h2>
+      <div v-if="rows.length" class="review-table" tabindex="0" role="region" aria-label="初审指标">
+        <table>
+          <thead><tr><th scope="col">指标</th><th scope="col">需求</th><th scope="col">历史实测</th><th scope="col">判断</th></tr></thead>
+          <tbody>
+            <template v-for="row in rows" :key="row.key">
+              <tr>
                 <th scope="row">
                   {{ row.label }}
-                  <p v-if="rowContext(row.context, sharedDemandContext)" class="review-context-note">{{ rowContext(row.context, sharedDemandContext) }}</p>
-                  <p class="quote requirement-quote">{{ row.quote }}</p>
-                  <span v-if="manualSource" class="muted">手动输入原文</span>
-                  <button v-else type="button" class="source-link" @click="openSource(row.source_id)">{{ referenceName(row.source_id) }}</button>
+                  <small v-if="row.material || row.process" class="metric-scope">
+                    {{ [row.material, row.process === 'etching' ? '刻蚀' : row.process === 'deposition' ? '成膜' : ''].filter(Boolean).join(' · ') }}
+                  </small>
                 </th>
-                <td v-if="row.inHistorical" class="muted">同项数据见下方「历史实测」。</td>
-                <td v-else-if="row.evidence">
-                  <strong>{{ row.evidence.model }}</strong>
-                  <p v-if="rowContext(row.evidence.context, sharedEvidenceContext)" class="review-context-note">{{ rowContext(row.evidence.context, sharedEvidenceContext) }}</p>
-                  <p class="quote">{{ row.evidence.quote }}</p>
-                  <button type="button" class="source-link" @click="openSource(row.evidence.source_id)">{{ referenceName(row.evidence.source_id) }}</button>
-                  <p class="muted">模型归纳 · {{ row.evidence.conditions }}</p>
-                </td>
-                <td v-else-if="row.related_source_id" class="muted">
-                  <p>已检索到参考资料，模型引文待核对。</p>
-                  <button type="button" class="source-link" @click="openSource(row.related_source_id)">
-                    {{ referenceName(row.related_source_id) }}
-                  </button>
-                </td>
-                <td v-else class="muted">
-                  {{ retrievedSources.length ? '已检索到资料，本项暂无可核对的直接证据。' : '本次检索未找到可展示的资料。' }}
-                </td>
-                <td v-if="row.inHistorical"><a class="source-link" href="#review-historical-measurements">查看实测对照</a></td>
-                <td v-else>
-                  <strong>{{ row.judgment === '缺资料' ? '本次未找到直接证据' : row.judgment }}</strong>
-                  <p v-if="row.contextIssue" class="muted">{{ row.contextIssue }}。</p>
-                  <template v-if="row.evidence?.comparison && row.judgment !== '待验证'">
-                    <p>目标 {{ row.evidence.comparison.target }}</p>
-                    <p>实测 {{ row.evidence.comparison.observed }}</p>
+                <td class="metric-value">{{ row.target }}</td>
+                <td class="metric-value">
+                  <template v-if="row.readings.length">
+                    {{ row.readings[0].value || '见依据' }}
+                    <small v-if="row.readings.length > 1" class="metric-scope">共 {{ row.readings.length }} 条</small>
                   </template>
+                  <template v-else-if="row.judgment.tone !== 'neutral'">{{ row.requirements[0]?.evidence?.comparison?.observed || '—' }}</template>
+                  <span v-else class="muted">{{ historicalLoading ? '检索中' : '—' }}</span>
+                </td>
+                <td>
+                  <div class="metric-decision">
+                    <strong :class="`decision-${row.judgment.tone}`">{{ measurementsPending && row.judgment.label === '缺实测' ? '待核对' : row.judgment.label }}</strong>
+                    <button type="button" class="source-link" :aria-expanded="expandedRow === row.key"
+                      :aria-label="`查看${row.label}的依据`" @click="expandedRow = expandedRow === row.key ? '' : row.key">
+                      {{ expandedRow === row.key ? '收起' : '依据' }}
+                    </button>
+                  </div>
                 </td>
               </tr>
-            </tbody>
-          </table>
-          </div>
-        </template>
-      </section>
-    </template>
-    <section v-if="historicalReviewId" id="review-historical-measurements" class="review-card"
-      aria-labelledby="review-historical-heading" :aria-busy="historicalLoading">
-      <h2 id="review-historical-heading">历史实测</h2>
-      <p v-if="isHypothetical" class="source-meta">本次要求来自设想需求。</p>
-      <p v-if="historicalLoading" class="muted" role="status">正在用本次需求查找相近的刻蚀与成膜案例…</p>
+              <tr v-if="expandedRow === row.key" class="metric-details">
+                <td colspan="4">
+                  <p class="quote">{{ row.quote }}</p>
+                  <ul v-if="row.readings.length" class="metric-evidence">
+                    <li v-for="(reading, index) in row.readings" :key="index">
+                      <strong>{{ reading.caseName || '补查实测' }} · {{ reading.judgment.label }}</strong>
+                      <p class="quote">{{ reading.quote }}</p>
+                      <p v-if="reading.conditions" class="muted">{{ reading.conditions }}</p>
+                      <p v-if="reading.judgment.detail" class="muted">{{ reading.judgment.detail }}</p>
+                      <RouterLink v-if="reading.document?.knowledgeId" class="source-link" :to="sourceRoute(reading.document)">
+                        {{ reading.document.page ? `原文 · PDF 第 ${reading.document.page} 页` : '原文' }}
+                      </RouterLink>
+                      <button v-if="reading.excerpt" type="button" class="source-link" @click="openHistoricalExcerpt(reading.excerpt)">原文</button>
+                    </li>
+                  </ul>
+                  <div v-for="(requirement, index) in row.requirements" :key="index" class="metric-reference">
+                    <p v-if="requirement.quote !== row.quote" class="quote">{{ requirement.quote }}</p>
+                    <button v-if="references[requirement.source_id - 1] && references[requirement.source_id - 1].kind !== 'manual'"
+                      type="button" class="source-link" @click="openSource(requirement.source_id)">{{ referenceName(requirement.source_id) }}</button>
+                    <template v-if="requirement.evidence">
+                      <p><strong>{{ requirement.evidence.model }} · 设备资料</strong></p>
+                      <p class="quote">{{ requirement.evidence.quote }}</p>
+                      <p v-if="reviewEvidenceCondition(requirement)" class="muted">{{ reviewEvidenceCondition(requirement) }}</p>
+                      <button type="button" class="source-link" @click="openSource(requirement.evidence.source_id)">{{ referenceName(requirement.evidence.source_id) }}</button>
+                    </template>
+                    <button v-else-if="requirement.related_source_id" type="button" class="source-link"
+                      @click="openSource(requirement.related_source_id)">{{ referenceName(requirement.related_source_id) }}（待核对）</button>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <p v-else-if="!historicalLoading && !status" class="muted">暂无可对照的指标。</p>
+      <p v-if="historicalLoading" class="muted" role="status">正在检索实测…</p>
+      <p v-if="result?.partial_response" class="muted" role="status">结果不完整。</p>
+      <p v-if="historical?.ambiguous" class="muted">部分指标需确认工艺归属。</p>
       <p v-if="historicalError" class="error" role="alert">{{ historicalError }}</p>
-      <template v-if="historical">
-        <p v-if="historical.ambiguous" class="muted">
-          有些要求同时提到刻蚀和成膜，暂无法确定指标归属。可以分行写出各工序的材料和指标后重新初审。
-        </p>
-        <p v-else-if="!historical.entries.length" class="muted">本次需求未识别到可自动对照的刻蚀或成膜指标。</p>
-        <div v-for="(entry, index) in historical.entries" :key="index" class="historical-entry">
-          <ProcessComparisonResults v-if="entry.result" :result="entry.result" :source="entry" :process="entry.process" />
-          <p v-else class="error" role="status">{{ entry.process === 'deposition' ? '成膜' : '刻蚀' }} · {{ entry.error }}</p>
-        </div>
-      </template>
-      <t-button v-if="historicalError || historical?.entries.some(entry => entry.error)" variant="outline"
-        :loading="historicalLoading" @click="loadHistorical()">重试读取实测</t-button>
-      <details v-if="workbookCases.length" class="review-original">
-        <summary>查看当时保存的刻蚀工作簿实测</summary>
-        <EtchingWorkbookReview :cases="workbookCases" :demand="demandText" :source-available="workbookSourceAvailable"
-          :hypothetical="isHypothetical" @source="openWorkbookRecord" />
+      <p v-for="(entry, index) in historicalFailures" :key="index" class="error" role="status">
+        {{ entry.process === 'etching' ? '刻蚀' : '成膜' }} · {{ entry.error }}
+      </p>
+      <button v-if="historicalError || historicalFailures.length" type="button" class="source-link"
+        :disabled="historicalLoading" @click="loadHistorical()">重试实测检索</button>
+      <div v-if="result?.questions.length" class="review-questions">
+        <h3>待确认</h3>
+        <ul><li v-for="question in result.questions" :key="question">{{ question }}</li></ul>
+      </div>
+      <details v-if="backgroundCases.length" class="review-original">
+        <summary>同材料案例（{{ backgroundCases.length }}）</summary>
+        <ul>
+          <li v-for="({ item, document }, index) in backgroundCases" :key="index">
+            {{ item.materialLabel }} · {{ item.model }}
+            <RouterLink v-if="document.knowledgeId" class="source-link" :to="sourceRoute(document)">原文</RouterLink>
+          </li>
+        </ul>
       </details>
-    </section>
-    <template v-if="result">
-      <section v-if="result.questions.length" class="review-card">
-        <h2>待确认问题</h2>
-        <ul><li v-for="(question, index) in result.questions" :key="index">{{ question }}</li></ul>
-      </section>
-      <section v-if="retrievedSources.length" class="review-card" aria-label="检索到的参考资料">
-        <h2>检索到的参考资料</h2>
-        <p class="muted">以下是知识库返回的片段，点击可核对原文。逐项判断以通过出处校验的证据为准。</p>
-        <details v-for="source in retrievedSources" :key="source.id" :open="source.id === firstUnverifiedSource" class="review-source">
-          <summary>{{ referenceName(source.id) }}</summary>
-          <p class="quote">{{ source.item.content }}</p>
-          <button type="button" class="source-link" @click="openSource(source.id)">打开原文</button>
-        </details>
-      </section>
-    </template>
+      <details v-if="workbookCases.length" class="review-original">
+        <summary>保存的刻蚀原表</summary>
+        <EtchingWorkbookReview :cases="workbookCases" :demand="demandText" :source-available="workbookSourceAvailable" @source="openWorkbookRecord" />
+      </details>
+    </article>
 
     <section v-if="!detail" class="review-card" aria-labelledby="review-history-heading" :aria-busy="historyLoading || detailLoading">
       <div class="review-list-heading">
@@ -568,10 +555,9 @@ async function buildReview() {
 </template>
 
 <style scoped>
-.review-page, form { display: grid; gap: 14px; }
+.review-page, form { display: grid; gap: 14px; min-width: 0; }
 form > button { justify-self: start; }
 .review-card { min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); overflow-wrap: anywhere; }
-.historical-entry { margin: 12px 0; }
 .review-input { border-top: 3px solid var(--teal); }
 .review-controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
 label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
@@ -590,11 +576,22 @@ p { margin: 8px 0 0; }
 .quote { white-space: pre-wrap; }
 .source-link { border: 0; padding: 0; background: transparent; color: var(--teal); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .source-link:hover, .source-link:focus-visible { text-decoration: underline; }
-.review-original, .review-source { margin-top: 10px; }
-.review-source { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
-.review-source summary, .review-original summary { color: var(--teal); cursor: pointer; font-weight: 600; }
-.review-source .quote { max-height: 14rem; overflow: auto; line-height: 1.6; }
-.review-source .source-link { margin-top: 8px; }
+.review-original { margin-top: 10px; }
+.review-original summary { color: var(--teal); cursor: pointer; font-weight: 600; }
+.review-results .review-table { margin-top: 0; }
+.review-results table { min-width: 420px; }
+.review-results table th:last-child { width: auto; }
+.metric-scope { display: block; color: var(--muted); font-weight: 400; }
+.metric-value { font-variant-numeric: tabular-nums; }
+.metric-decision { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.metric-decision strong { white-space: nowrap; }
+.decision-positive { color: var(--td-success-color); }
+.decision-warning { color: var(--td-error-color); }
+.metric-details td { padding: 12px; background: var(--td-bg-color-secondarycontainer); }
+.metric-details p { margin: 4px 0; }
+.metric-evidence, .metric-reference { margin-top: 10px; }
+.review-questions { margin-top: 16px; }
+.review-questions h3 { margin: 0 0 6px; font-size: 15px; }
 .review-table { overflow-x: auto; margin-top: 14px; }
 .review-list-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; }
 .review-list-heading h2 { margin: 0; }
@@ -607,8 +604,11 @@ table { border-collapse: collapse; width: 100%; min-width: 540px; }
 th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; text-align: left; }
 thead { background: var(--td-bg-color-secondarycontainer); }
 table th:last-child { width: 23%; }
-.requirement-quote, th .muted { font-weight: 400; }
-.review-context-note { color: var(--muted); font-size: .9em; font-weight: 400; }
 ul { margin: 0; padding-inline-start: 1.4em; }
 li + li { margin-top: 6px; }
+@media (max-width: 640px) {
+  .review-results table { min-width: 0; font-size: 13px; }
+  .review-results th, .review-results td { padding: 9px 5px; }
+  .metric-decision strong { white-space: normal; }
+}
 </style>
