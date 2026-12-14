@@ -11,9 +11,11 @@ import type { ResearchReviewSource, ResearchSnapshot } from '../src/views/custom
 import { analyzeTrends, recoverTrendRecords, trendSourceCounts, trendWorkbookRecords, type TrendRecord } from './customerTrendModel'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
 import type { TrendSnapshot, TrendSource } from '../src/views/customer-insights/demandTrends'
+import { reviewResearchEvidence, selectResearchBrief } from './researchEvidenceReview'
+import { researchAgent } from './researchAgent'
 import { analyzeResearchDashboard } from './customerResearchDashboard'
 import { prepareCustomerOverview, readOverviewOptions, summarizeCustomerOverview } from './customerOverviewModel'
-import type { ResearchDashboardEvidence, ResearchDashboardJob, ResearchDashboardSnapshot, ResearchDashboardTopic } from '../src/views/customer-insights/researchDashboard'
+import type { ResearchDashboardJob, ResearchDashboardSnapshot } from '../src/views/customer-insights/researchDashboard'
 import type { ReviewHistoryInput, ReviewHistoryOutcome } from '../src/views/customer-insights/technicalReviewHistory'
 import type { SavedProcessComparison } from '../src/views/customer-insights/processComparisonHistory'
 import { compareEtchingDemand, etchingEvidenceFilename, readEtchingCaseDocument, type ProcessComparisonResult, type ProcessKind } from '../src/views/customer-insights/processComparison'
@@ -492,50 +494,6 @@ async function refreshResearch(principal: Principal, job: ArchiveJob) {
   await publishSnapshot(key, { id: job.id, publishedAt: new Date().toISOString(), files, issues, skippedSources, reviewSources }, job)
 }
 
-async function researchV2References(principal: Principal, topics: ResearchDashboardTopic[]) {
-  const libraries = principal.libraries.flatMap<{ id: string; kind: 'meeting' | 'capability' }>(library => {
-    if (library.name === sourceNames.meetings) return [{ id: library.id, kind: 'meeting' }]
-    if (library.name === sourceNames.capabilities) return [{ id: library.id, kind: 'capability' }]
-    return []
-  })
-  const requests = topics.flatMap(topic => libraries.map(async library => {
-    const query = [topic.label, ...topic.metrics.slice(0, 2).map(metric => metric.label),
-      library.kind === 'meeting' ? '高校 课题组 研究方向 合作验证' : '实测 工艺能力 Recipe 测量 验证条件'].join(' ')
-    const result = await upstreamJSON('/knowledge-search', principal.headers, {
-      query, knowledge_base_ids: [library.id], match_count: 4,
-    })
-    if (!Array.isArray(result.data)) throw new Error('知识检索结果格式无效')
-    return (result.data as KnowledgeReferenceLike[]).flatMap(reference => {
-      if (!reference.id || !reference.knowledge_id || reference.knowledge_base_id !== library.id ||
-        typeof reference.content !== 'string' || !reference.content.trim()) return []
-      const quote = reference.content.trim().slice(0, 1000)
-      return [{ id: digest(JSON.stringify([library.id, reference.id])), kind: library.kind, topicIds: [topic.id],
-        reference: {
-          id: reference.id, knowledge_id: reference.knowledge_id, knowledge_base_id: library.id,
-          knowledge_title: reference.knowledge_title, knowledge_filename: reference.knowledge_filename,
-          source_chunk_id: reference.source_chunk_id, source_locators: reference.source_locators,
-          chunk_type: reference.chunk_type, content: quote,
-        }, quote }]
-    })
-  }))
-  const results = await Promise.allSettled(requests)
-  const available = results.filter(result => result.status === 'fulfilled')
-  const lookup = !available.length ? 'unavailable'
-    : available.length < requests.length || new Set(libraries.map(library => library.kind)).size < 2 ? 'partial'
-    : 'complete'
-  const evidenceById = new Map<string, (typeof available)[number]['value'][number]>()
-  for (const { value } of available) for (const item of value) {
-    const existing = evidenceById.get(item.id)
-    if (existing) existing.topicIds.push(...item.topicIds.filter(id => !existing.topicIds.includes(id)))
-    else evidenceById.set(item.id, item)
-  }
-  const evidence = [...evidenceById.values()]
-  return { lookup, evidence } satisfies {
-    lookup: ResearchDashboardSnapshot['lookup']
-    evidence: Exclude<ResearchDashboardEvidence, { kind: 'row' }>[]
-  }
-}
-
 async function refreshResearchV2(principal: Principal, job: ResearchDashboardJob) {
   const key = jobKey(principal, 'research-v2')
   job.phase = 'loading'
@@ -543,8 +501,19 @@ async function refreshResearchV2(principal: Principal, job: ResearchDashboardJob
   const { leadDocs, reportDocs, loadLists, files, records } = await loadAnalysisRecords(principal)
   const ask = analysisModel(principal, '研发洞察2.0', '研发洞察2.0')
   const analysis = await analyzeResearchDashboard(records, ask,
-    topics => researchV2References(principal, topics),
+    researchAgent(principal.libraries, {
+      structure: (prompt, input) => ask(prompt, input, output => output),
+      json: (path, body) => upstreamJSON(path, principal.headers, body),
+      chat: async (path, body) => readAnswer(await upstream(path, principal.headers, body, 300_000), event => {
+        if (event.finish_reason === 'incomplete') throw new Error('研发研判回答中断，请重试')
+      }),
+    }),
     async work => { Object.assign(job, work); await saveJob(key, job) })
+  await reviewResearchEvidence(analysis, ask, async (done, total) => {
+    Object.assign(job, { phase: 'reviewing', done, total })
+    await saveJob(key, job)
+  })
+  await selectResearchBrief(analysis, ask)
   const [currentLead, currentReports] = await loadLists()
   if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
     throw new Error('分析期间源文件已更新，请重新分析')

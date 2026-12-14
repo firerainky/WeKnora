@@ -63,6 +63,13 @@ export type ResearchDashboardTopic = {
   customers: number
   evidenceIds: string[]
   metrics: ResearchDashboardMetric[]
+  assessment?: {
+    status: '待评估' | '存在差距' | '已有验证'
+    comparison?: { target: string; measured: string; conditions: string }
+    frontier: boolean
+    reason: string
+    evidenceIds: string[]
+  }
 }
 
 export type ResearchDashboardFinding = {
@@ -154,6 +161,6 @@ export type ResearchDashboardSnapshot = {
   findingsVersion?: number
 }
 
-export type ResearchDashboardPhase = 'loading' | 'extracting' | 'retrieving' | 'synthesizing'
+export type ResearchDashboardPhase = 'loading' | 'extracting' | 'retrieving' | 'synthesizing' | 'reviewing'
 export type ResearchDashboardJob = ArchiveJob & { phase?: ResearchDashboardPhase }
 export type ResearchDashboardState = { snapshot: ResearchDashboardSnapshot | null; job: ResearchDashboardJob | null; analysisScope?: 'all' }

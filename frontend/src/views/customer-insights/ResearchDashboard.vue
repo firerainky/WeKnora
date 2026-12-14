@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import CustomerInsightsHeader from './CustomerInsightsHeader.vue'
+import ResearchWorkbench from './ResearchWorkbench.vue'
 import ResearchPlanActions from './ResearchPlanActions.vue'
 import ChatReferenceSourceView from '@/components/ChatReferenceSourceView.vue'
 import DocumentPreview from '@/components/document-preview.vue'
@@ -39,24 +40,20 @@ const topics = computed(() => {
   return value?.topics.map(topic => ({ ...topic, metrics: normalizeResearchMetrics(topic.metrics, value.evidence) })) ?? []
 })
 const sharedTopics = computed(() => topics.value.filter(topic => topic.customers > 1))
-const specificSignals = computed(() => topics.value.filter(topic => topic.customers === 1 &&
-  topic.metrics.some(metric => metric.targets?.some(target => /\d\s*(?:%|°|[μµu]m|nm|mm|℃|sccm|Pa|keV)/i.test(target.label)))).slice(0, 4))
-const primary = computed(() => sharedTopics.value[0])
-const sharedMetrics = computed(() => primary.value?.metrics.filter(metric => metric.customers > 1).slice(0, 4) ?? [])
-const topicScale = computed(() => Math.max(1, ...sharedTopics.value.map(topic => topic.customers)))
-const recommendations = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.recommendations : researchVerificationPlans(sharedTopics.value))
+const recommendations = computed(() => (snapshot.value?.findingsVersion ?? 0) >= 2 && snapshot.value ? snapshot.value.recommendations : researchVerificationPlans(sharedTopics.value))
 const collaborations = computed(() => {
   const value = snapshot.value
   if (!value) return []
-  return value.findingsVersion === 2 ? value.collaborations : archivedResearchCollaborations(value, sharedTopics.value)
+  return (value.findingsVersion ?? 0) >= 2 ? value.collaborations : archivedResearchCollaborations(value, sharedTopics.value)
 })
 const section = computed(() => route.params.section)
 const running = computed(() => state.value.job?.state === 'running')
 const jobStatus = computed(() => {
   const job = state.value.job
   if (job?.phase === 'extracting') return `正在提取技术需求 · ${job.done} / ${job.total} 批`
-  if (job?.phase === 'retrieving') return '正在检索专家会议与工艺能力资料'
-  if (job?.phase === 'synthesizing') return '正在综合证据并生成研发建议'
+  if (job?.phase === 'retrieving') return '智能体正在研判课题与检索知识库 · 第 ' + (job.done + 1) + ' / ' + job.total + ' 组'
+  if (job?.phase === 'reviewing') return '正在独立复核客户要求与技术依据 · ' + job.done + ' / ' + job.total + ' 组'
+  if (job?.phase === 'synthesizing') return '已核验研判依据 · ' + job.done + ' / ' + job.total + ' 组'
   return '正在读取展会线索与营业报告'
 })
 const originalMetricTopic = computed(() => section.value === 'metric' ? snapshot.value?.topics.find(topic =>
@@ -74,22 +71,21 @@ const selectedFinding = computed(() => {
   if (section.value === 'recommendation') return recommendations.value.find(item => item.id === route.params.id)
   if (section.value === 'collaboration') return collaborations.value.find(item => item.id === route.params.id)
 })
-const briefItems = computed(() => snapshot.value?.findingsVersion === 2 ? snapshot.value.brief : recommendations.value)
-const brief = computed(() => section.value === 'brief' ? briefItems.value : [])
+const briefItems = computed(() => (snapshot.value?.findingsVersion ?? 0) >= 2 && snapshot.value ? snapshot.value.brief : recommendations.value)
+const briefPreviewSize = 5
+const expanded = ref(false)
+watch([section, () => snapshot.value?.id], () => { expanded.value = false })
+const brief = computed(() => section.value !== 'brief' ? [] :
+  expanded.value ? briefItems.value : briefItems.value.slice(0, briefPreviewSize))
 const detailTitle = computed(() => selectedMetric.value?.label || selectedTopic.value?.label ||
   selectedFinding.value?.title || (section.value === 'brief' ? '研发建议简报' : '洞察详情'))
 const detailEvidence = computed(() => {
   const ids = new Set(selectedMetric.value?.evidenceIds || selectedTopic.value?.evidenceIds ||
     selectedFinding.value?.evidenceIds || brief.value.flatMap(item => item.evidenceIds))
+  if (!selectedMetric.value) selectedTopic.value?.assessment?.evidenceIds.forEach(id => ids.add(id))
   return snapshot.value?.evidence.filter(item => ids.has(item.id))
     .sort((a, b) => a.kind === 'row' && b.kind === 'row' ? b.source.date.localeCompare(a.source.date) : 0) ?? []
 })
-const statistics = computed(() => [
-  { title: '记录客户', value: snapshot.value?.counts.customers ?? '—' },
-  { title: '营业报告', value: snapshot.value?.counts.reports ?? '—' },
-  { title: '多客户主题', value: snapshot.value ? sharedTopics.value.length : '—' },
-])
-
 const fileById = computed(() => new Map(snapshot.value?.files.map(file => [file.id, file])))
 const previewVisible = ref(false)
 const previewOpened = ref(false)
@@ -235,122 +231,18 @@ onBeforeUnmount(() => {
       </p>
 
       <template v-if="!section">
-        <section class="ucip-cover dashboard-cover" aria-labelledby="analysis-title">
+        <section class="ucip-panel panel context">
           <div>
-            <h2 id="analysis-title">全量研发需求观察</h2>
-            <p v-if="snapshot">{{ coverageLabel }}</p>
-            <p v-else-if="hasLegacySnapshot">全量结果发布后会显示在这里。</p>
-            <p v-else>分析全部启用的展会线索与营业报告，汇总共性需求和验证机会。</p>
-            <RouterLink v-if="briefItems.length" class="ucip-cover-action" :to="details('brief')">查看研发建议简报</RouterLink>
-            <button v-else class="ucip-cover-action" type="button" :disabled="loading || starting || running" @click="start">
-              生成全量研发分析
-            </button>
+            <h2>研发洞察</h2>
+            <p class="description" v-if="snapshot">{{ coverageLabel }} · {{ snapshot.counts.customers }} 家客户 · {{ snapshot.counts.leads }} 条线索 · {{ snapshot.counts.reports }} 份营业报告</p>
+            <p v-else class="description">从展会线索与营业报告提取课题，由智能体查阅工艺能力和专家会议资料，提出验证建议。</p>
+            <small v-if="snapshot">更新于 {{ new Date(snapshot.publishedAt).toLocaleString('zh-CN') }} · {{ snapshot.counts.undated }} 条未登记日期 · {{ snapshot.counts.unreviewed }} 条未通过原文校验</small>
           </div>
-          <dl class="ucip-cover-stats">
-            <div v-for="stat in statistics" :key="stat.title"><dt>{{ stat.title }}</dt><dd>{{ stat.value }}</dd></div>
-          </dl>
+          <button class="run" :disabled="starting || running || loading" @click="start">{{ running || starting ? '分析中…' : snapshot ? '重新分析' : '启动研发研判' }}</button>
         </section>
-
-        <section class="ucip-panel panel analysis" aria-label="研发需求指标">
-          <div class="highlights">
-            <RouterLink v-if="snapshot && primary" class="feature tile" :to="details('topic', primary.id)">
-              <small>客户覆盖最多</small>
-              <h3>{{ primary.label }}</h3>
-              <p>查看客户关注点和原始记录</p>
-              <div class="feature-result">
-                <strong>{{ primary.customers }} 家</strong>
-              </div>
-            </RouterLink>
-            <div v-else class="feature tile">
-              <h3>{{ snapshot ? '暂无可汇总的研发主题' : '研发需求主题' }}</h3>
-              <p>{{ snapshot ? '所分析的资料中暂无可汇总的多客户技术需求。' : '全量分析发布后可查看技术热点和原始记录。' }}</p>
-            </div>
-            <section v-if="sharedTopics.length" class="topic-chart" aria-labelledby="shared-topic-title">
-              <h3 id="shared-topic-title">多客户研发主题</h3>
-              <p>按公司去重，点击主题查看需求和原文。</p>
-              <div class="topic-scale" aria-hidden="true"><span>0</span><span>{{ topicScale }} 家</span></div>
-              <ul>
-                <li v-for="topic in sharedTopics.slice(0, 8)" :key="topic.id">
-                  <RouterLink class="topic-bar" :to="details('topic', topic.id)">
-                    <strong>{{ topic.label }}</strong><b>{{ topic.customers }} 家</b>
-                    <span aria-hidden="true" class="topic-track"><i :style="{ width: `${100 * topic.customers / topicScale}%` }" /></span>
-                  </RouterLink>
-                </li>
-              </ul>
-            </section>
-          </div>
-          <div v-if="sharedMetrics.length" class="common-metrics">
-            <h3>{{ primary?.label }}的共性指标</h3>
-            <ul><li v-for="metric in sharedMetrics" :key="metric.id">
-              <RouterLink class="pill" :to="details('metric', metric.id)">{{ metric.label }} <strong>{{ metric.customers }} 家</strong></RouterLink>
-            </li></ul>
-          </div>
-
-          <footer v-if="snapshot" class="analysis-footer">
-            <p>
-              共读取 {{ snapshot.counts.leads }} 条展会线索、{{ snapshot.counts.reports }} 条营业报告
-              <template v-if="snapshot.counts.undated"> · {{ snapshot.counts.undated }} 条未登记有效日期，已送分析</template>
-              <template v-if="snapshot.counts.unreviewed"> · {{ snapshot.counts.unreviewed }} 条记录未通过引用校验</template>
-            </p>
-            <button type="button" class="inline-action" :disabled="starting || running" @click="start">重新分析</button>
-          </footer>
-        </section>
-
-        <div class="panels">
-          <section class="ucip-panel panel findings" aria-labelledby="recommendations-title">
-            <header class="panel-heading">
-              <div><h2 id="recommendations-title">研发验证建议</h2></div>
-            </header>
-            <ul v-if="recommendations.length">
-              <li v-for="item in recommendations" :key="item.id">
-                <RouterLink :to="details('recommendation', item.id)" class="finding">
-                  <span class="check" aria-hidden="true">✓</span>
-                  <div><h3>{{ item.title }}</h3><p>{{ item.summary }}</p><p v-if="item.plan"><strong>拟交付</strong> {{ item.plan.deliverable }}</p></div>
-                </RouterLink>
-              </li>
-            </ul>
-            <p v-else class="empty">{{ snapshot ? '现有资料暂未形成可引用的研发建议。' : '分析完成后将在此列出研发建议。' }}</p>
-          </section>
-
-          <section class="ucip-panel panel findings" aria-labelledby="collaborations-title">
-            <header class="panel-heading">
-              <div><h2 id="collaborations-title">潜在产学研合作机会</h2></div>
-            </header>
-            <ul v-if="collaborations.length">
-              <li v-for="item in collaborations" :key="item.id">
-                <RouterLink :to="details('collaboration', item.id)" class="finding">
-                  <div><h3>{{ item.title }}</h3><p>{{ item.summary }}</p><p v-if="item.plan"><strong>拟合作验证</strong> {{ item.plan.action }}</p></div>
-                  <span class="collaboration-tag">候选合作</span>
-                </RouterLink>
-              </li>
-            </ul>
-            <p v-else class="empty">{{ snapshot && snapshot.findingsVersion !== 2 ? '重新分析后将按客户课题与会议原文核对合作方向。' : snapshot ? '暂未找到客户需求与会议研究方向直接对应的合作机会。' : '分析完成后将在此列出有资料依据的合作机会。' }}</p>
-            <p v-if="snapshot?.topics.length && snapshot.lookup !== 'complete'" class="empty">
-              {{ snapshot.lookup === 'partial' ? '部分专家会议或工艺能力资料未能检索。' : '专家会议与工艺能力资料暂不可检索。' }}
-            </p>
-          </section>
-        </div>
-
-        <section v-if="sharedTopics.length > 8" class="ucip-panel panel findings">
-          <div class="panel-heading"><h2>更多多客户主题</h2></div>
-          <ul class="topic-links">
-            <li v-for="topic in sharedTopics.slice(8)" :key="topic.id">
-              <RouterLink :to="details('topic', topic.id)" class="finding">
-                <h3>{{ topic.label }}</h3><span class="collaboration-tag">{{ topic.customers }} 家客户</span>
-              </RouterLink>
-            </li>
-          </ul>
-        </section>
-        <details v-if="specificSignals.length" class="ucip-panel panel findings">
-          <summary>单客户验证线索 · {{ specificSignals.length }} 项</summary>
-          <ul class="topic-links">
-            <li v-for="topic in specificSignals" :key="topic.id">
-              <RouterLink :to="details('topic', topic.id)" class="finding">
-                <div><h3>{{ topic.label }}</h3><p>{{ topic.metrics.flatMap(metric => metric.targets ?? []).find(target => /\d/.test(target.label))?.label }}</p></div>
-              </RouterLink>
-            </li>
-          </ul>
-        </details>
+        <p v-if="snapshot && snapshot.findingsVersion !== 3" class="notice">正在查看历史版本。重新分析后可查看智能体对各课题的能力评估与前沿信号。</p>
+        <ResearchWorkbench v-if="snapshot" :snapshot="snapshot" :topics="topics" :recommendations="recommendations"
+          :collaborations="collaborations" :brief="briefItems" />
       </template>
 
       <template v-else-if="!loading">
@@ -403,6 +295,9 @@ onBeforeUnmount(() => {
                 [{{ detailEvidence.findIndex(source => source.id === id) + 1 }}]
               </a>
             </article>
+            <button v-if="briefItems.length > briefPreviewSize" class="inline-action" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
+              {{ expanded ? '收起简报' : '展开其余 ' + (briefItems.length - briefPreviewSize) + ' 项' }}
+            </button>
           </div>
           <p v-else class="empty">{{ snapshot ? '当前发布的分析中没有此条洞察。' : '尚无已发布的分析，请返回研发总览生成。' }}</p>
         </section>
@@ -437,56 +332,22 @@ onBeforeUnmount(() => {
 <style scoped>
 h2, h3, p, dl, dd, ul, blockquote { margin: 0; }
 h2, h3 { line-height: 1.25; overflow-wrap: anywhere; }
-.dashboard-cover .ucip-cover-action { display: inline-flex; align-items: center; margin-top: 16px; }
-.dashboard-cover p { max-width: 58ch; }
+.context { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.context small { color: var(--muted); }
+.context p { margin: 6px 0; }
+.run { padding: 10px 18px; border-radius: 8px; background: var(--teal); color: var(--surface); border: none; cursor: pointer; font-weight: 700; }
 .kicker { font-size: 12px; font-weight: 700; }
 .detail-navigation { display: flex; }
 .pill, .inline-action { color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
 .pill { display: inline-block; padding: 8px 15px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); text-decoration: none; }
 .inline-action { padding: 0; border: 0; background: transparent; color: var(--teal); text-decoration: underline; text-underline-offset: .18em; overflow-wrap: anywhere; text-align: left; }
 button:disabled { opacity: .55; cursor: default; }
-.pill:hover:not(:disabled), a.tile:hover, a.finding:hover { border-color: var(--ucip-accent); }
+.pill:hover { border-color: var(--ucip-accent); }
 .panel { padding: clamp(14px, 2vw, 24px); }
 .kicker, .description, .empty { color: var(--muted); }
 .description { max-width: 72ch; line-height: 1.65; }
-.highlights { display: grid; grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.32fr); gap: 16px; }
-.tile { display: flex; flex-direction: column; min-height: 205px; padding: clamp(18px, 2.5vw, 32px); border: 1px solid var(--border); border-radius: 14px; color: inherit; text-decoration: none; }
-.feature { color: var(--ink); background: linear-gradient(145deg, var(--ucip-tint), var(--ucip-paper)); }
-.feature:only-child { grid-column: 1 / -1; }
-.feature small { margin-bottom: 14px; color: var(--teal); font-size: 12px; }
-.feature h3 { font-size: clamp(20px, 2.5vw, 29px); }
-.feature p { margin: 8px 0 18px; color: var(--muted); }
-.feature-result { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 6px; margin-top: auto; }
-.feature-result strong { font-size: clamp(34px, 5.2vw, 62px); line-height: 1; letter-spacing: -.045em; color: var(--teal); }
-.feature-result span, .panel-tag, .collaboration-tag { border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; }
-.feature-result span { background: var(--surface); }
-.topic-chart { min-width: 0; padding: 14px clamp(12px, 2vw, 22px); border: 1px solid var(--ucip-line); border-radius: 14px; }
-.topic-chart p { margin-top: 5px; color: var(--muted); font-size: 12px; }
-.topic-chart ul, .common-metrics ul { list-style: none; padding: 0; }
-.topic-scale { display: flex; justify-content: space-between; margin: 15px 0 4px; color: var(--muted); font-size: 11px; }
-.topic-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; padding: 6px 0; color: var(--ink); text-decoration: none; font-size: 13px; }
-.topic-bar:hover { color: var(--teal); }
-.topic-bar strong { overflow-wrap: anywhere; }
-.topic-bar b { color: var(--teal); font-variant-numeric: tabular-nums; }
-.topic-track { grid-column: 1 / -1; height: 7px; border-inline-start: 1px solid var(--muted); background: var(--ucip-line); }
-.topic-track i { display: block; height: 100%; background: light-dark(#20796e, #62bfb0); border-radius: 0 3px 3px 0; }
-.common-metrics { margin-top: 16px; }
-.common-metrics ul { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
-.common-metrics .pill { padding: 6px 10px; font-size: 13px; }
-.common-metrics strong { color: var(--teal); margin-inline-start: 4px; }
-.analysis-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--muted); }
-.panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
-.panel-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
-.panel-heading h2 { font-size: clamp(18px, 2.15vw, 26px); }
-.panel-tag { background: var(--ucip-tint); color: var(--ucip-accent); }
-.findings ul, .metric-links { display: grid; gap: 10px; padding: 0; list-style: none; }
-.finding { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 15px; background: var(--ucip-paper); color: inherit; text-decoration: none; }
-.finding h3 { margin: 0 0 3px; font-size: 17px; }
-.finding p { color: var(--muted); font-size: 13px; line-height: 1.45; }
-.check { display: grid; flex: 0 0 27px; height: 27px; place-items: center; border-radius: 50%; background: var(--ucip-tint); color: var(--ucip-accent); font-weight: 800; }
-.collaboration-tag { flex: none; margin-left: auto; background: var(--ucip-tint); color: var(--ucip-accent); }
+.metric-links { padding: 0; list-style: none; gap: 8px; }
 .empty { padding: 12px 0; line-height: 1.65; }
-.topic-links { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); }
 .notice { padding: 11px 15px; border: 1px solid var(--ucip-line); border-radius: 10px; background: var(--ucip-tint); }
 .notice.error { border-color: var(--td-error-color-light); background: var(--td-error-color-light); color: var(--td-error-color-7); }
 .detail { line-height: 1.7; }
@@ -504,14 +365,4 @@ button:disabled { opacity: .55; cursor: default; }
 .sources small { color: var(--muted); }
 .sources blockquote { margin: 3px 0; padding: 8px 12px; border-left: 3px solid var(--ucip-accent); background: var(--ucip-paper); white-space: pre-wrap; }
 .preview { height: min(68vh, 700px); }
-@container ucip (max-width: 1100px) {
-  .feature-result span { padding: 4px 7px; }
-  .highlights { gap: 9px; }
-  .tile { min-height: 188px; }
-}
-@container ucip (max-width: 850px) {
-  .highlights { grid-template-columns: 1fr; }
-  .feature { grid-column: 1 / -1; min-height: 148px; }
-  .panels { grid-template-columns: 1fr; }
-}
 </style>
