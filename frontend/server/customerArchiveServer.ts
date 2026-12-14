@@ -1,4 +1,4 @@
-import { resolveTrendReview } from './trendResolution'
+import { attachReportFollowUps, resolveTrendReview } from './trendResolution'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
@@ -388,7 +388,8 @@ function analysisModel(principal: Principal, title: string, agent?: string) {
     }
     session ??= await createProfileSession(principal, title, agent)
     const trendSession = session
-    const { raw, result } = await requestTrendResponse(prompt, value, query => generateProfile(principal, trendSession, query), validate)
+    const indexedReport = Array.isArray(input) && input.length === 1 && input[0]?.kind === 'report' && Array.isArray(input[0]?.segments)
+    const { raw, result } = await requestTrendResponse(prompt, value, query => generateProfile(principal, trendSession, query), validate, indexedReport)
     await pool.query(`INSERT INTO customer_trend_model_results VALUES ($1,$2,$3)
       ON CONFLICT (scope,input_version) DO UPDATE SET result=EXCLUDED.result`,
       [principal.scope, inputVersion, JSON.stringify(raw)])
@@ -433,14 +434,15 @@ async function customerOverview(principal: Principal, customerKey: string, snaps
 async function refreshTrends(principal: Principal, job: ArchiveJob) {
   const key = publicationKey(principal.scope, 'trends')
   const { leadDocs, reportDocs, loadLists, files, records, leadCustomers, leadRows, reportRows } = await loadAnalysisRecords(principal)
-  const ask = analysisModel(principal, '分析客户需求趋势')
+  const workers = Array.from({ length: 4 }, () => analysisModel(principal, '分析客户需求趋势'))
+  const ask = workers[0]
   const skippedSources: TrendSource[] = []
   const demands = await analyzeTrends(records, ask, async () => { job.done++; await saveJob(key, job) }, async total => {
     job.total = total
     await saveJob(key, job)
-  }, source => skippedSources.push(source))
-  if (records.length && skippedSources.length === records.length) {
-    throw new Error(`全部 ${records.length} 条资料均未通过模型校验，本次分析无法发布。`)
+  }, source => skippedSources.push(source), workers)
+  if (skippedSources.length) {
+    throw new Error(`${skippedSources.length} 条资料未通过模型校验，保留上次结果。请重新分析以重试未通过的资料。`)
   }
   const [currentLead, currentReports] = await loadLists()
   if (fileVersion(leadDocs) !== fileVersion(currentLead) || fileVersion(reportDocs) !== fileVersion(currentReports)) {
@@ -456,7 +458,7 @@ async function trendPublication(principal: Principal) {
   const snapshot: TrendSnapshot | null = publication.snapshot
   if (!snapshot) return publication
   const complete = snapshot.coverage && snapshot.processMentions
-  if (complete && !snapshot.demands.some(d => !d.customerId || d.needsReview)) return publication
+  if (complete && !snapshot.demands.some(d => !d.customerId || d.needsReview)) return { ...publication, snapshot: attachReportFollowUps(snapshot) }
   // Recompute from the exact published workbooks. Never overwrite the original decisions.
   const records = await recoverTrendRecords(snapshot, async file => {
     const { rows } = await pool.query('SELECT content FROM customer_archive_workbooks WHERE scope=$1 AND digest=$2', [principal.scope, file.digest])

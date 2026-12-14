@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrendEvidence from './TrendEvidence.vue'
 import { computed, ref, watch } from 'vue'
 import { customers, directions, inLayer, layerRows, layers, type Layer } from './demandLayers'
 import {
@@ -57,7 +58,24 @@ const filtered = computed(() => {
   const rows = rank.value.find((x) => x.label === selected.value)?.rows ?? active.value.rows
   const q = query.value.trim().toLowerCase()
   return rows
-    .filter((r) => [r.customer, r.item.title, r.item.quote].some((t) => t.toLowerCase().includes(q)))
+    .filter((r) =>
+      [
+        r.customer,
+        r.item.title,
+        r.item.quote,
+        ...(r.item.report
+          ? [
+              r.item.report.model,
+              r.item.report.application,
+              ...r.item.report.requirements,
+              ...r.item.report.validation,
+              ...r.item.report.commercial,
+              ...r.item.report.context,
+              ...(r.item.report.followUp ?? []),
+            ]
+          : []),
+      ].some((t) => t.toLowerCase().includes(q)),
+    )
     .sort((a, b) => b.item.source.date.localeCompare(a.item.source.date))
 })
 const groups = computed(() => {
@@ -176,9 +194,7 @@ watch(filtered, () => {
               {{ d.customer || d.observations[0]?.source.company || '客户不详' }} · {{ d.observations[0]?.title }}
             </summary>
             <article v-for="o in d.observations" :key="o.id">
-              <p>{{ o.quote }}</p>
-              <small v-if="preview">{{ sourceLabel(o.source) }}</small>
-              <button v-else class="link" @click="emit('source', o.source)">{{ sourceLabel(o.source) }} ↗</button>
+              <TrendEvidence :item="o" :preview="preview" @source="emit('source', $event)" />
             </article>
           </details>
         </details>
@@ -270,11 +286,7 @@ watch(filtered, () => {
           <article v-for="r in rows" :key="r.item.id">
             <b>{{ r.item.title }}</b> ·
             {{ layer === 'purchase' ? r.purchase : r.technical.grade + ' ' + r.technical.reason }}
-            <p>{{ r.item.quote }}</p>
-            <small>{{ r.item.source.date }}　</small><small v-if="preview">{{ sourceLabel(r.item.source) }}</small
-            ><button v-else class="link" @click="emit('source', r.item.source)">
-              {{ sourceLabel(r.item.source) }} ↗
-            </button>
+            <TrendEvidence :item="r.item" :preview="preview" @source="emit('source', $event)" />
           </article>
         </details>
         <button v-if="limit < groups.length" class="link more" @click="limit += 20">查看更多客户</button>
@@ -287,7 +299,7 @@ watch(filtered, () => {
           各层按所选期间内的客户去重。同一客户可能涉及多项需求，各层、各月不可相加。月份按活动日期，横线表示无来源资料。
         </p>
         <p>
-          按已发布的原文片段试算。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。片段可能不完整，未识别不代表没有需求。
+          展会按线索识别，营业报告按完整记录分析，指标、验证和商务进展归入对应设备需求。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。未识别不代表没有需求。
         </p>
         <p>
           全部资料中 {{ pending.length }} 项待核，{{ snapshot.skippedSources?.length || 0 }}

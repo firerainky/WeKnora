@@ -14,8 +14,83 @@ const unknown = /^(?:未知|不详|未定|未确认|匿名|待定|不明|暂无|
 const stock = /出荷|現地|既存装置|社内試験|検収|搬入|验收|出货|安装|交付|维修|售后/
 const expansion = /新购|新采购|扩产|增购|复购|新项目|另购|新規購入|追加購入|増設|追加投資/
 
+// A conditional invitation to a future review is progress on the underlying
+// validation. Keep the original quotes without assigning its targets to a site.
+export function attachReportFollowUps(snapshot: TrendSnapshot): TrendSnapshot {
+  const primary = new Map<string, TrendDemand[]>()
+  const additions = new Map<string, string[]>()
+  const folded = new Set<string>()
+  for (const d of snapshot.demands) {
+    if (d.needsReview || !d.customerId) continue
+    for (const o of d.observations) {
+      if (!o.report?.requirements.length) continue
+      if (!primary.has(o.source.id)) primary.set(o.source.id, [])
+      primary.get(o.source.id)!.push(d)
+    }
+  }
+  for (const d of snapshot.demands) {
+    if (d.needsReview || !d.customerId || d.observations.length !== 1) continue
+    const o = d.observations[0],
+      r = o.report
+    if (
+      !r ||
+      r.requirements.length ||
+      !r.validation.length ||
+      o.stage !== 'interest' ||
+      !r.model ||
+      /[&,、，;；]/.test(r.model)
+    )
+      continue
+    const candidates = primary.get(o.source.id) ?? []
+    if (candidates.length !== 1 || candidates[0].customerId !== d.customerId) continue
+    if (
+      !/(?:待|等|如果|若).{0,25}(?:验证|打样|测试|评估).{0,18}(?:后|通过|结果).{0,20}(?:参与|检讨|交流|讨论)/.test(
+        o.quote,
+      )
+    )
+      continue
+    if (
+      /预算|招标|下单|交期|签约|采购|购买|设备选型|台数|[一二三四0-9]台/.test([o.quote, ...r.commercial].join(' '))
+    )
+      continue
+    const parent = candidates[0].observations.find((p) => p.source.id === o.source.id)!
+    const anchors = o.quote.match(/[A-Za-z][A-Za-z0-9-]{1,}/g) ?? []
+    if (
+      !anchors.some((term) =>
+        [parent.title, parent.quote, ...parent.report!.requirements, ...parent.report!.validation]
+          .join(' ')
+          .includes(term),
+      )
+    )
+      continue
+    additions.set(parent.id, [
+      ...(additions.get(parent.id) ?? []),
+      o.quote,
+      ...r.validation,
+      ...r.commercial,
+      ...r.context,
+    ])
+    folded.add(d.id)
+  }
+  if (!folded.size) return snapshot
+  return {
+    ...snapshot,
+    demands: snapshot.demands
+      .filter((d) => !folded.has(d.id))
+      .map((d) => ({
+        ...d,
+        observations: d.observations.map((o) => {
+          const extra = additions.get(o.id)
+          if (!o.report || !extra) return o
+          return { ...o, report: { ...o.report, followUp: [...new Set(extra)] } }
+        }),
+      })),
+  }
+}
+
 export function resolveTrendReview(snapshot: TrendSnapshot, records: TrendRecord[]): TrendSnapshot {
   if (snapshot.automatic) return snapshot
+  snapshot = attachReportFollowUps(snapshot)
   const source = new Map(records.map((r) => [r.source.id, r]))
   const owners = new Map<string, Map<string, string>>()
   const register = (name: string, id: string, label: string) => {
@@ -110,7 +185,7 @@ export function resolveTrendReview(snapshot: TrendSnapshot, records: TrendRecord
       continue
     }
     if (d.needsReview) {
-      hold('客户归属与事项关联均需确认')
+      hold(d.reviewReason || '客户归属与事项关联均需确认')
       continue
     }
     if (!name || unknown.test(key(name)) || key(name).length < 2 || /[、;；/]/.test(name)) {

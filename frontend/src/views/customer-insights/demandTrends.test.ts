@@ -74,3 +74,23 @@ test('technical targets, speculation and spending figures do not prove procureme
   for (const quote of ['正式招标', '预算已获批', '确定采购2台', '年内1台の設備を導入することを決定'])
     assert.ok(purchaseEvidence(quote), quote)
 })
+
+test('use all project requirements for grading, never supplier figures or other projects for buying intent', () => {
+  const observation = {
+    ...lead,
+    quote: '薄膜方案沟通',
+    report: {
+      model: 'PVD',
+      application: '显示',
+      requirements: ['客户要求25-350度可调，并说竞品可以达到。我司低温条件待核。'],
+      validation: ['打样'],
+      commercial: [],
+      context: ['另一条线预算已落实'],
+      copies: [],
+    },
+  }
+  const demand = { id: 'a', customer: '甲', customerId: 'A', needsReview: false, observations: [observation] }
+  const rows = layerRows({ demands: [demand] })
+  assert.equal(rows[0].technical.grade, 'T3')
+  assert.equal(inLayer(rows, 'purchase').length, 0)
+})

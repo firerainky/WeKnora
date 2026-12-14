@@ -38,11 +38,12 @@ export function purchaseEvidence(quote: string) {
 }
 
 function entry(item: TrendObservation) {
-  const technical = classifyTechnical([item.quote])
-  const purchase = purchaseEvidence(item.quote)
+  const report = item.report
+  const technical = classifyTechnical(report?.requirements.length ? report.requirements : [item.quote])
+  const purchase = purchaseEvidence(report ? report.commercial.join('。') : item.quote)
   return { item, technical, purchase }
 }
-export function layerRows(snapshot: TrendSnapshot) {
+export function layerRows(snapshot: Pick<TrendSnapshot, 'demands'>) {
   return snapshot.demands.flatMap((d) => {
     if (d.needsReview || !d.customerId) return []
     const customerId = d.customerId

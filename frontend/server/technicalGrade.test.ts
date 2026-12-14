@@ -71,3 +71,10 @@ test('only item-local evidence can establish a target', () => {
   )
   assert.equal(out[0].route, '项目')
 })
+
+test('a controlled temperature range is a target only with customer evidence', () => {
+  for (const text of ['客户要求25-350度可调', '温度范围 25 至 350 ℃ 可调', '客户要求 25–350°C 可调'])
+    assert.equal(classifyTechnical([text]).grade, 'T3', text)
+  for (const text of ['我方温度25-350度可调', '竞品温度25-350度可调', '客户不要求25-350度可调'])
+    assert.notEqual(classifyTechnical([text]).grade, 'T3', text)
+})

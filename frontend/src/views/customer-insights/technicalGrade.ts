@@ -23,6 +23,13 @@ function target(line: string) {
   if (/(?:nm|μm|um)の.{1,10}をエッチング/.test(line)) return true
   if (/(?:验收|客户要求).{0,25}(?:不得|不允许|禁止).{0,12}(?:裂纹|残留|缺陷|划痕|气泡|剥落|漏气)/.test(line))
     return true
+  if (
+    /(?:客户要求|温度|控温|温控|温調|温度範囲).{0,12}[-+]?\d+(?:\.\d+)?\s*(?:°C|度)?\s*[-~至到–—〜]\s*[-+]?\d+(?:\.\d+)?\s*(?:°C|度)\s*(?:可调|可調|调节|調整)/i.test(
+      line,
+    ) &&
+    !/角度|倾角|倾斜|旋转|转角/.test(line)
+  )
+    return true
   if (!value.test(line)) return false
   if (/\d\s*(?:kg|g)\b/i.test(line) && /搬运|承载|対応必要|搬送/.test(line)) return true
   if (!metric.test(line) || /(?:报价|金额|交期|納期|价格|価格|台数|预算)/.test(line)) return false

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { resolveTrendReview } from './trendResolution'
+import { attachReportFollowUps, resolveTrendReview } from './trendResolution'
 import type { TrendRecord } from './customerTrendModel'
 import type { TrendSnapshot, TrendDemand } from '../src/views/customer-insights/demandTrends'
 
@@ -99,4 +99,34 @@ test('fulfillment in one report must not discard a second independent project', 
     resolve(a, b).demands.map((x) => x.id),
     [b.demand.id],
   )
+})
+
+test('a future review conditional on the same validation stays with its primary task', () => {
+  const { demand } = fixture(1, '甲光电', true)
+  demand.customerId = 'A'
+  const o = demand.observations[0]
+  o.report = {
+    model: 'PVD',
+    application: '显示',
+    requirements: ['ITO温度要求'],
+    validation: ['ITO验证'],
+    commercial: [],
+    context: [],
+    copies: [],
+  }
+  const follow = structuredClone(demand)
+  follow.id = 'follow'
+  const f = follow.observations[0]
+  f.id = 'step'
+  f.report!.requirements = []
+  f.quote = '待ITO验证出结果后，可提前参与新线检讨'
+  const snapshot = { demands: [demand, follow] } as TrendSnapshot
+  const merged = attachReportFollowUps(snapshot)
+  assert.equal(merged.demands.length, 1)
+  assert.ok(merged.demands[0].observations[0].report?.followUp?.includes(f.quote))
+  f.report!.commercial = ['明年采购2台']
+  assert.equal(attachReportFollowUps(snapshot).demands.length, 2)
+  f.report!.commercial = []
+  f.quote = '待AlN验证后参与评估'
+  assert.equal(attachReportFollowUps(snapshot).demands.length, 2)
 })

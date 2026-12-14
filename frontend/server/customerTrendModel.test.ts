@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as XLSX from 'xlsx'
-import { analyzeTrends, extractTrendBatch, recoverTrendSourceCounts, type TrendRecord } from './customerTrendModel'
+import { analyzeTrends, extractTrendBatch, recoverTrendSourceCounts, reportSegments, type TrendRecord } from './customerTrendModel'
 import { parseTrendOptions, readTrendOptions } from './customerTrendOptions'
 import { requestTrendResponse, TrendModelResponseError } from './customerTrendResponse'
 import { demandStatus, firstTrendDate, firstTrendLabelDate, rankTrends } from '../src/views/customer-insights/demandTrends'
@@ -38,6 +38,10 @@ function item(quote: string, owner = true) {
   }
 }
 
+const reportItem = (quote = 3) => ({
+  ...item(''), quote, requirements: [quote], validation: [], commercial: [], context: [],
+})
+
 test('uses cross-batch report evidence to resolve an earlier intermediary lead and count one demand', async () => {
   const lead = record('lead', 'lead', '2026-04-01', '代理商咨询 A 线种子层')
   const blank = Array.from({ length: 5 }, (_, i) => record(`blank${i}`, 'lead', '', '展台介绍'))
@@ -49,16 +53,21 @@ test('uses cross-batch report evidence to resolve an earlier intermediary lead a
     if (Array.isArray(input)) {
       assert.ok(prompt.includes(JSON.stringify(options.productCategories)))
       assert.ok(prompt.includes(JSON.stringify(options.applicationCategories)))
-      return validate(input.map(row => ({ id: row.id, items: row.fields.notes === '展台介绍' ? [] : [
-        row.kind === 'lead' ? { ...item(row.fields.notes, false), materials: [], processes: [], pairs: [] } : item(row.fields.notes),
+      return validate(input.map(row => ({ id: row.id, items: row.fields?.notes === '展台介绍' ? [] : [
+        row.kind === 'lead' ? { ...item(row.fields.notes, false), materials: [], processes: [], pairs: [] } : reportItem(),
       ] })))
     }
     assert.match(prompt, /真实需求方|同一个/)
+    if (prompt.includes('同一个')) {
+      const pair = input as {incoming: {fullReport: TrendRecord['fields']}, candidates: {observations: {fullReport: TrendRecord['fields']}[]}[]}
+      assert.deepEqual(pair.incoming.fullReport, followUp.fields)
+      assert.deepEqual(pair.candidates[0].observations[0].fullReport, report.fields)
+    }
     const candidates = (input as { candidates: { id: string }[] }).candidates
     return validate({ state: 'same', id: candidates[0].id })
   }, async () => { passes++ }, async () => {})
 
-  assert.equal(passes, 5)
+  assert.equal(passes, 6)
   assert.equal(demands.length, 1)
   const demand = demands[0]
   assert.equal(demand.customer, '终端厂 A')
@@ -113,15 +122,16 @@ test('retries malformed JSON from quoted source text and accepts a single fenced
 
 test('splits a rejected batch and validates every source before continuing', async () => {
   const sources = [record('first', 'report', '', '终端厂 A 需要种子层'), record('second', 'lead', '', '展台介绍')]
+  sources.push(record('third', 'lead', '', '一般咨询'))
   const sizes: number[] = []
   const demands = await analyzeTrends(sources, async (_prompt, input, validate) => {
     assert.ok(Array.isArray(input))
     sizes.push(input.length)
     if (input.length > 1) throw new TrendModelResponseError('模型返回的 JSON 无法解析')
     const [row] = input
-    return validate([{ id: row.id, items: row.kind === 'report' ? [item(row.fields.notes)] : [] }])
+    return validate([{ id: row.id, items: row.kind === 'report' ? [reportItem()] : [] }])
   }, async () => {}, async () => {})
-  assert.deepEqual(sizes, [2, 1, 1])
+  assert.deepEqual(sizes, [2, 1, 1, 1])
   assert.equal(demands[0].observations[0].source.id, 'first')
   await assert.rejects(analyzeTrends(sources.slice(0, 1), async () => {
     throw new TrendModelResponseError('模型返回的 JSON 无法解析')
@@ -143,7 +153,7 @@ test('records unrecoverable source rows and keeps independently validated rows',
   const demands = await analyzeTrends(sources, async (_prompt, input, validate) => {
     assert.ok(Array.isArray(input))
     if (input.some(row => row.kind === 'lead')) throw new TrendModelResponseError('模型返回的 JSON 无法解析')
-    return validate([{ id: 'S1', items: [item(input[0].fields.notes)] }])
+    return validate([{ id: 'S1', items: [reportItem()] }])
   }, async () => {}, async () => {}, source => skipped.push(source.id))
   assert.deepEqual(skipped, ['second'])
   assert.deepEqual(demands.flatMap(demand => demand.observations.map(item => item.source.id)), ['first'])
@@ -156,4 +166,91 @@ test('loads hierarchical product options and keeps same-named children in their 
   assert.ok(options.productCategories.includes('LiB'))
   assert.ok(!options.productCategories.includes('其他'))
   assert.deepEqual(options.applicationCategories, [])
+})
+
+test('read a complete report once, preserve each device and its own evidence with duplicate row references', async () => {
+  const source = record('a', 'report', '2026-01-13', '')
+  source.fields = {
+    company: '终端厂 A',
+    model: 'PVD、ICP',
+    application: '微显示',
+    purpose: '方案讨论',
+    details: '客户要求25-350度可调，低温吸附待确认。\n需要三波长测试\n另一条线采购刻蚀设备',
+    conclusion: '基于现有RFQ调整',
+    nextAction: '送片验证',
+  }
+  const duplicate = { ...source, source: { ...source.source, id: 'b', row: 3 } }
+  const segments = reportSegments(source)
+  let calls = 0
+  const result = await analyzeTrends(
+    [source, duplicate],
+    async (prompt, input, validate) => {
+      calls++
+      assert.match(prompt, /完整营业报告/)
+      assert.deepEqual(input, [{ id: 'S1', kind: 'report', segments }])
+      return validate([
+        {
+          id: 'S1',
+          items: [
+            { ...reportItem(5), requirements: [5, 6], validation: [9], context: [8] },
+            { ...reportItem(7), title: '刻蚀项目', commercial: [7] },
+          ],
+        },
+      ])
+    },
+    async () => {},
+    async () => {},
+  )
+  assert.equal(calls, 1)
+  assert.equal(result.length, 2)
+  const report = result[0].observations[0].report!
+  assert.equal(report.copies[0].id, 'b')
+  assert.deepEqual(report.requirements, ['客户要求25-350度可调，低温吸附待确认。', '需要三波长测试'])
+  assert.deepEqual(report.validation, ['送片验证'])
+  assert.deepEqual(report.commercial, [])
+  assert.deepEqual(result[1].observations[0].report?.commercial, ['另一条线采购刻蚀设备'])
+  assert.throws(
+    () => extractTrendBatch([{ id: 'S1', items: [reportItem(99)] }], [source], readTrendOptions(), true),
+    /无效/,
+  )
+})
+
+test('report retries preserve indexed evidence and never turn invented catalog names into labels', async () => {
+  const rec = record('a', 'report', '2026-04-02', '终端厂 A 需要种子层')
+  const answer = { ...reportItem(), products: ['虚构产品线'] }
+  const calls: string[] = []
+  const { result } = await requestTrendResponse(
+    '读取报告',
+    '[]',
+    async (query) => {
+      calls.push(query)
+      return JSON.stringify([{ id: 'S1', items: [calls.length === 1 ? { ...answer, quote: 999 } : answer] }])
+    },
+    (output) => extractTrendBatch(output, [rec], undefined, true),
+    true,
+  )
+  assert.match(calls[1], /quote 为一个整数/)
+  assert.deepEqual(result[0].observation.products, [])
+  assert.equal(result[0].observation.quote, rec.fields.notes)
+})
+
+test('a person or an unnamed third-party buyer cannot be counted as a confirmed organization', async () => {
+  const rec = record('r', 'report', '2026-02-01', '实际购买方为李教授成立的公司')
+  const result = await analyzeTrends(
+    [rec],
+    async (_prompt, _input, validate) =>
+      validate([
+        {
+          id: 'S1',
+          items: [
+            { ...reportItem(), owner: { name: '李教授成立的公司', aliases: [], quote: '李教授成立的公司' } },
+          ],
+        },
+      ]),
+    async () => {},
+    async () => {},
+  )
+  assert.equal(result[0].customerId, null)
+  assert.ok(result[0].needsReview)
+  assert.match(result[0].reviewReason!, /未具名/)
 })

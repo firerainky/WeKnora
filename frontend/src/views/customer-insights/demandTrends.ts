@@ -15,6 +15,16 @@ export type TrendObservation = {
   id: string
   source: TrendSource
   quote: string
+  report?: {
+    model: string
+    application: string
+    requirements: string[]
+    validation: string[]
+    commercial: string[]
+    context: string[]
+    copies: TrendSource[]
+    followUp?: string[]
+  }
   customerQuote: string
   title: string
   progress: string

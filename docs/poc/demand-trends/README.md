@@ -76,3 +76,11 @@ node --import tsx server/qualificationRun.ts "$QUALIFICATION_DIR"
 node --import tsx server/qualificationRun.ts "$QUALIFICATION_DIR"
 node --import tsx server/technicalQualificationRun.ts "$QUALIFICATION_DIR" "$QUALIFICATION_DIR/final.json" "$TECHNICAL_DIR/technical-sources.json" "$TECHNICAL_DIR/replay-new.json"
 ```
+
+## 全量回归 · 营业报告上下文
+
+2026-12-14 按相同工作簿版本重新生成。161 条展会线索分批独立提取，78 条营业记录按同工作表、同日、同客户和全部业务字段一致合并 3 条副本，75 份完整报告逐份分析。保留副本行号。校验失败时保留上次快照，已验证结果按提示词和输入缓存。
+
+营业报告按原字段、行序编号。模型针对每个独立设备项目给出要求、验证、商务与背景的原文编号，服务端回填并校验。后续关联同时提供原始报告和事项证据。仅有条件性的后续参评邀请且同一报告内存在唯一对应验证任务时，作为后续机会展示，不把共同指标指定给某条产线。技术分级使用本事项的技术要求，采购使用本事项的商务原文。旧版记录仍支持单引文展示。
+
+本次发布跳过 0 条资料。待核 44 → 27 项，其中事项关联 29 → 4 项、客户归属 15 → 23 项。新待核含 14 条展会事项、13 条营业事项。按来源行对照，原待核涉及 37 行，25 行本次有提取且不再待核，11 行仍有待核，1 行仅为下游可能需求未提取。另有 10 行产生 14 个待核事项。数量变化受提取、拆分与归属规则影响，不能作为准确率。原文和内部审计快照未提交。
