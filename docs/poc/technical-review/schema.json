@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": [
     "schema_version",
+    "title",
     "summary",
     "scopes",
     "cases",
@@ -16,6 +17,13 @@
   "properties": {
     "schema_version": {
       "const": "0.2"
+    },
+    "title": {
+      "type": "string",
+      "description": "根据需求原文概括加工对象、工艺和评估重点的单行标题。",
+      "minLength": 1,
+      "maxLength": 60,
+      "pattern": "^[^\\r\\n]+$"
     },
     "summary": {
       "type": "string",

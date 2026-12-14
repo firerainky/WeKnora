@@ -400,7 +400,7 @@ async function buildReview() {
       <t-button variant="outline" :disabled="!!status || saving" @click="saveOutcome(record)">重试保存结果</t-button>
     </section>
     <p v-if="previewError" class="error" role="alert">{{ previewError }}</p>
-    <AgentReviewResult v-if="agentResult" :key="agentResult.sessionId" :result="agentResult"
+    <AgentReviewResult v-if="agentResult" :key="agentResult.sessionId" :result="agentResult" :in-history="!!detail"
       @source="emit('historicalSource', $event)" />
     <article v-else-if="result || historicalReviewId" class="review-card review-results" aria-labelledby="review-result-heading">
       <h2 id="review-result-heading">初审结果</h2>

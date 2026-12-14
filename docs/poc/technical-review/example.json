@@ -1,5 +1,6 @@
 {
   "schema_version": "0.2",
+  "title": "InP ICP 刻蚀工艺评估",
   "summary": "刻蚀速率实测低于目标，侧壁角度仅上限达到目标。粗糙度和微沟槽缺少实测依据。",
   "scopes": [
     {

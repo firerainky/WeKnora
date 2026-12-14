@@ -261,3 +261,13 @@ test('unnamed literature alongside a real model remains visible only in the over
   assert.equal(result.metrics[2].comparisons[1].numeric_relation, 'outside')
   assert.equal(result.metrics[2].status, 'verify')
 })
+
+test('new reports require a concise single-line title distinct from the summary', () => {
+  const report = structuredClone(example)
+  report.title = '  InP ICP 刻蚀工艺评估  '
+  assert.equal(parse(report).report.title, 'InP ICP 刻蚀工艺评估')
+  for (const title of [undefined, '   ', 'InP\n刻蚀', '字'.repeat(61)]) {
+    Object.assign(report, { title })
+    assert.throws(() => parse(report), /格式错误/)
+  }
+})

@@ -651,7 +651,9 @@ async function saveBrief(scope: string, customerKey: string, data: SaveBriefRequ
 
 const reviewSummaryColumns = `id, created_at AS "createdAt",
   CASE WHEN input->>'kind' IN ('unrecorded', 'hypothetical') THEN 'manual' ELSE input->>'kind' END AS kind,
-  input->>'company' AS company, input->>'title' AS title, input->>'customerKey' AS "customerKey",
+  input->>'company' AS company,
+  COALESCE(NULLIF(btrim(outcome#>>'{agent,report,title}'), ''), input->>'title') AS title,
+  input->>'customerKey' AS "customerKey",
   COALESCE(outcome->>'status', 'pending') AS status`
 const reviewID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 

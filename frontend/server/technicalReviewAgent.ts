@@ -156,6 +156,7 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
   // WeKnora expands inline citations to XML even inside a quoted JSON field.
   const payload = output.replace(/("chunk_id"\s*:\s*")<kb\s+[^<>]*?\bchunk_id="([\w-]+)"[^<>]*?\s*\/>"/g, '$1$2"')
   const report = readModelJSON(payload) as AgentReview
+  if (typeof report?.title === 'string') report.title = report.title.trim()
   normalizeContract(report)
   check(validate(report), '格式错误 ' + validate.errors?.[0]?.instancePath + ' ' + validate.errors?.[0]?.message)
   check(report.metrics.length, '没有识别到可核对的技术要求')
@@ -311,7 +312,8 @@ function verifyStatus(m: Metric, rows: Comparison[], status: Metric['status']) {
 }
 
 // Sent on every run so existing agents also receive the current format instructions.
-export const reviewInstructions = `本次任务是按 contract.root 的字段直接输出（顶层必须是 schema_version、summary、scopes、cases、metrics、questions、device_assessments，禁止 root 包装），输出一个 JSON 对象，首字符 {，末字符 }。不要进度说明、Markdown、脚注或链接。
+export const reviewInstructions = `本次任务是按 contract.root 的字段直接输出（顶层必须是 schema_version、title、summary、scopes、cases、metrics、questions、device_assessments，禁止 root 包装），输出一个 JSON 对象，首字符 {，末字符 }。不要进度说明、Markdown、脚注或链接。
+title 仅根据 demand 生成简短中文标题，概括加工对象、工艺和评估重点，保留材料符号和英文缩写。多型号比较或多工序需求要体现对比范围。建议 12 至 30 字，最多 60 字，单行。不要写客户名、编号、指标清单、判断结论或句末标点。
 1. 仅提取 demand 明确提出的指标，不增加其他指标。scopes[].quote 和 metrics[].quote 必须逐字复制 demand 的连续子串，保留标点和空格。不要把历史客户要求当成本次需求或实测。
 2. passages 已完成三库检索。已有相应材料的实测时直接使用，不调用工具。缺项最多补查一次。仅列与本次材料和工序相关、能逐字引用的案例。没有相关案例时 cases 和 device_assessments 均为 []。
 3. contract 中类型名代表对应字段定义，数组可重复。每个 case 和每个 comparison 各自必须有 citations 数组，例如 [{"chunk_id":"实际片段ID","quote":"连续原文","kind":"text"}]。案例引文含型号，每项对照引文含 observed.raw，禁止翻译原文或改变空格。不要省略 basis 的任何字段。

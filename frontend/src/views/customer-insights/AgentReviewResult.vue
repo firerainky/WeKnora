@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { resolveReferenceSource, type ReferenceSourceTarget } from '@/utils/referenceSources'
 import { deviceLabels, metricLabels, type AgentResult, type Citation } from './agentReview'
 
-const props = defineProps<{ result: AgentResult }>()
+const props = defineProps<{ result: AgentResult; inHistory?: boolean }>()
 const emit = defineEmits<{ source: [target: ReferenceSourceTarget] }>()
 const report = computed(() => props.result.report)
 const selected = ref(-1)
@@ -45,7 +45,7 @@ function open(citation: Citation) {
 
 <template>
   <article aria-label="技术初审结果">
-    <h2>初审结果</h2>
+    <h2 v-if="!inHistory">{{ report.title || '初审结果' }}</h2>
     <nav v-if="report.device_assessments.length" aria-label="设备综合评估">
       <button :aria-pressed="selected === -1" @click="selected = -1; expanded = ''">全部指标</button>
       <button v-for="(item, index) in report.device_assessments" :key="index" :aria-pressed="selected === index"

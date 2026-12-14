@@ -26,6 +26,7 @@ type Comparison = {
 }
 export type AgentReview = {
   schema_version: '0.2'
+  title: string
   summary: string
   scopes: { id: string; process: string; material: string | null; conditions: string[]; quote: string }[]
   cases: { id: string; model: string | null; material: string | null; process: string | null; conditions: string[]; citations: Citation[] }[]
