@@ -77,10 +77,10 @@ export function inLayer(rows: LayerRow[], key: Layer) {
 export function customers(rows: LayerRow[]) {
   return new Set(rows.map((r) => r.customerId).filter(Boolean)).size
 }
-export function countLayer(rows: LayerRow[], layer: Layer) {
-  return layer === 'purchase' ? customers(rows) : new Set(rows.map((r) => r.demandId)).size
+export function countLayer(rows: LayerRow[]) {
+  return new Set(rows.map((r) => r.demandId)).size
 }
-export function directions(rows: LayerRow[], dim: TrendDimension, layer: Layer = 'purchase') {
+export function directions(rows: LayerRow[], dim: TrendDimension) {
   const groups = new Map<string, { label: string; rows: Set<LayerRow> }>()
   for (const row of rows) {
     for (const label of observationLabels(row.item, dim)) {
@@ -91,6 +91,6 @@ export function directions(rows: LayerRow[], dim: TrendDimension, layer: Layer =
     }
   }
   return [...groups.values()]
-    .map(({ label, rows }) => ({ label, rows: [...rows], count: countLayer([...rows], layer) }))
+    .map(({ label, rows }) => ({ label, rows: [...rows], count: countLayer([...rows]) }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh'))
 }

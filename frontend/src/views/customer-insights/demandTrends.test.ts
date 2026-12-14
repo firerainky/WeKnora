@@ -1,4 +1,4 @@
-import { customers, directions, inLayer, layerRows, purchaseEvidence } from './demandLayers'
+import { countLayer, customers, directions, inLayer, layerRows, purchaseEvidence } from './demandLayers'
 import type { TrendSnapshot } from './demandTrends'
 
 import assert from 'node:assert/strict'
@@ -55,12 +55,12 @@ test('unresolved subjects retain market and technical demand but do not count as
   assert.equal(inLayer(rows, 'market').length, 0)
   assert.equal(inLayer(rows.slice(0, 1), 'market').length, 1)
   assert.equal(inLayer(rows, 'technical').length, 4)
-  assert.equal(directions(rows, 'processes', 'technical')[0].count, 2)
+  assert.equal(directions(inLayer(rows, 'technical'), 'processes')[0].count, 2)
   assert.equal(inLayer(rows.slice(3, 4), 'market').length, 1)
   assert.equal(customers(rows.slice(3)), 0)
   assert.equal(customers(inLayer(rows, 'technical')), 1)
   assert.equal(inLayer(rows, 'purchase').length, 1)
-  assert.equal(directions(rows, 'processes')[0].count, 1)
+  assert.equal(directions(inLayer(rows, 'purchase'), 'processes')[0].count, 1)
 })
 test('technical targets, speculation and spending figures do not prove procurement', () => {
   for (const quote of [
@@ -121,4 +121,29 @@ test('validation establishes a concrete task independently of customer attributi
   for (const text of ['打样结果显示均匀性为2%', '推进GaN溅射设备打样工作', '正在制作试验用遮断板，计划验证']) {
     assert.equal(row(null, [text])[0].technical.grade, 'T2')
   }
+})
+
+test('all layers count distinct demands across months and retain multiple purchases for one customer', () => {
+  const demand = {
+    id: 'a', customerId: 'A', customer: '甲', needsReview: false,
+    observations: [
+      { ...lead, quote: '溅射设备咨询' },
+      { ...follow1, quote: '要求降低膜层应力，预算已落实' },
+      { ...follow2, quote: '客户要求均匀性≤2%，价格谈判中' },
+      { ...observation('may', '2026-05-02', 'report', '溅射'), quote: '客户要求均匀性≤2%，已下单' },
+    ],
+  }
+  const rows = layerRows({ demands: [demand] })
+  assert.equal(countLayer(inLayer(rows, 'market')), 0)
+  assert.equal(countLayer(inLayer(rows.slice(0, 1), 'market')), 1)
+  for (const layer of ['technical', 'purchase'] as const) {
+    assert.equal(countLayer(inLayer(rows.slice(1, 3), layer)), 1)
+    assert.equal(countLayer(inLayer(rows.slice(3), layer)), 1)
+    assert.equal(countLayer(inLayer(rows, layer)), 1)
+  }
+  const second = { ...demand, id: 'b', observations: [{ ...follow2, id: 'other', quote: '已下单' }] }
+  const purchases = inLayer(layerRows({ demands: [demand, second] }), 'purchase')
+  assert.equal(countLayer(purchases), 2)
+  assert.equal(customers(purchases), 1)
+  assert.equal(directions(purchases, 'processes')[0].count, 2)
 })

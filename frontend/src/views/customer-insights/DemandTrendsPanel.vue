@@ -58,11 +58,11 @@ const history = computed(() =>
     const coverage = snapshot.value?.coverage?.find((c) => c.month === m)
     const missing =
       coverage && (source.value === 'all' ? coverage.report + coverage.lead : coverage[source.value]) === 0
-    return { m, count: missing ? null : countLayer(inLayer(period(m), layer.value), layer.value) }
+    return { m, count: missing ? null : countLayer(inLayer(period(m), layer.value)) }
   }),
 )
 const max = computed(() => Math.max(1, ...history.value.map((x) => x.count || 0)))
-const rank = computed(() => directions(active.value.rows, dimension.value, layer.value))
+const rank = computed(() => directions(active.value.rows, dimension.value))
 const filtered = computed(() => {
   const rows = rank.value.find((x) => x.label === selected.value)?.rows ?? active.value.rows
   const q = query.value.trim().toLowerCase()
@@ -88,17 +88,13 @@ const filtered = computed(() => {
     )
     .sort((a, b) => b.item.source.date.localeCompare(a.item.source.date))
 })
-const unit = computed(() => (layer.value === 'purchase' ? '家' : '项'))
 const unresolvedCount = computed(() =>
-  countLayer(
-    filtered.value.filter((r) => !r.customerId && !r.attribution),
-    layer.value,
-  ),
+  countLayer(filtered.value.filter((r) => !r.customerId && !r.attribution)),
 )
 const groups = computed(() => {
   const map = new Map<string, typeof filtered.value>()
   for (const r of filtered.value) {
-    const id = layer.value === 'purchase' ? r.customerId! : r.demandId
+    const id = r.demandId
     if (!map.has(id)) map.set(id, [])
     map.get(id)!.push(r)
   }
@@ -248,17 +244,16 @@ watch(filtered, () => {
       </section>
       <div class="box">
         <div class="tabs">
-          <button v-for="t in tabs" :key="t.key" :aria-pressed="t.key === layer" @click="layer = t.key">
-            <span>{{ t.label }}</span
-            ><strong
-              >{{ countLayer(t.rows, t.key) }}<small> {{ t.key === 'purchase' ? '家客户' : '项' }}</small></strong
-            ><small>{{ t.hint }}</small>
+          <button v-for="t in tabs" :key="t.key" :title="t.hint" :aria-pressed="t.key === layer" @click="layer = t.key">
+            <span>{{ t.label }}</span>
+            <strong>{{ countLayer(t.rows) }}<small> 项</small></strong>
+            <small>涉及 {{ customers(t.rows) }} 家客户</small>
           </button>
         </div>
         <div class="graphs">
           <div class="plot">
             <div class="line">
-              <h3>每月{{ layer === 'purchase' ? '涉及客户' : '事项' }}</h3>
+              <h3>每月涉及事项</h3>
               <small>{{ history[0]?.m }} — {{ history.at(-1)?.m }}</small>
             </div>
             <div class="bars">
@@ -266,7 +261,7 @@ watch(filtered, () => {
                 v-for="x in history"
                 :key="x.m"
                 :disabled="x.count === null"
-                :aria-label="x.m + ' ' + (x.count === null ? '无来源资料' : x.count + unit)"
+                :aria-label="x.m + ' ' + (x.count === null ? '无来源资料' : x.count + ' 项')"
                 :aria-pressed="month === x.m"
                 :class="{ dim: month && month !== x.m }"
                 @click="month = month === x.m ? '' : x.m"
@@ -281,7 +276,7 @@ watch(filtered, () => {
           <div class="plot">
             <div class="line">
               <h3>
-                关注方向 <small>{{ unit }}</small>
+                关注方向 <small>项</small>
               </h3>
               <select v-model="dimension" aria-label="方向维度">
                 <option v-for="d in trendDimensions" :key="d.key" :value="d.key">{{ d.title }}</option>
@@ -308,8 +303,8 @@ watch(filtered, () => {
           <h3>
             {{ active.label }}
             <small>
-              {{ groups.length }} {{ unit }}
-              <template v-if="layer !== 'purchase'"> · 已识别 {{ customers(filtered) }} 家客户</template>
+              {{ groups.length }} 项
+              · 已识别 {{ customers(filtered) }} 家客户
               <template v-if="unresolvedCount"> · {{ unresolvedCount }} 项归属待核</template>
             </small>
           </h3>
@@ -363,7 +358,7 @@ watch(filtered, () => {
           统计口径与资料覆盖 · {{ new Date(snapshot.publishedAt).toLocaleDateString('zh-CN') }} 更新
         </summary>
         <p>
-          市场关注和技术需求按事项去重，归属待核的事项照常计入。联合登记、代询和仅有登记线索的事项不增加客户数。另有买方时不把采购计给需求单位。关联待核的事项暂不计入。同一客户可能涉及多项需求，各层、各月不可相加。月份按活动日期，横线表示无来源资料。
+          各栏按所选时段内的需求事项去重。月图按当月记录分级，同一事项跨月跟进可在多个月出现。归属待核的事项仍可计入市场关注或技术需求。联合登记、代询和仅有登记线索的事项不增加客户数。另有买方时不把采购计给需求单位。关联待核的事项暂不计入。技术与采购可重叠，各栏、各月不可相加。月份按活动日期，横线表示无来源资料。
         </p>
         <p>
           展会按线索识别，营业报告按完整记录分析，指标、验证和商务进展归入对应设备需求。市场动态单列在自动处理记录中。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。未识别不代表没有需求。
@@ -687,7 +682,7 @@ article p,
     padding: 14px;
   }
   .tabs button > small {
-    display: none;
+    font-size: 11px;
   }
   .tabs span {
     font-size: 14px;
@@ -730,7 +725,6 @@ article p,
     font-size: 25px;
   }
   .tabs strong small {
-    display: block;
     font-size: 11px;
   }
   .tools {
