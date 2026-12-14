@@ -29,7 +29,8 @@ business 独立判定。B0 未见商务动作，只有术语或技术要求、�
 仅名片产品词、工艺或材料组合为T1 B0，不能推断有意向。必要的搬运重量、明确加工深度或孔径可判T3。实验用设备寻找、针对具体机型的调研可判B2。没有实际对象的预算申请T0 B2待核。没有技术要求时T0。
 validation 仅指该任务实际打样验证，枚举 未见/计划/进行中/满足/部分满足/未满足/结果待核。未来计划不算已执行。state 枚举 未明/正常/延期/暂停/取消/成交/失单/存量。可同时有验证结果和商务延期。
 判断同客户前后关系。不同项目独立；同客户且有两项独立锚点如应用、特殊材料或产线配置一致，才可标延续；不确定标待核。relation 独立时 prior=null，延续或待核时 prior=同客户前一相关行ID。previous 为主事项关联行ID，没有则 null。
-route 为行的主分流。相同客户同日同会同事实的复述用重复，previous=首行ID，items=[]，不得仅凭同客户合并。其他行至少一项。既有成交、履约、售后、关系合作、无需求用分流。归属或采购对象不明且需核实用待核。已识别项目后续实质进展用进展，首次明确B3用项目；B3新项目优先。T2以上具体技术任务或打样用技术；找设备或配置调研、尚无明确技术目标用选型。其余方向、泛询、材料清单用观察。不要把工艺登记直接变成项目。务必复核以下例外：仅联系、合作、专家介绍、渠道、历史交易选择分流。目标已定的技术问题即使没有意向也属于技术，商业选型未见指标属于选型。同客户同日复述同项目组合且未增加独立事件，必须标重复，不能仅标延续。`
+route 为行的主分流。相同客户同日同会同事实的复述用重复，previous=首行ID，items=[]，不得仅凭同客户合并。其他行至少一项。既有成交、履约、售后、关系合作、无需求用分流。归属或采购对象不明且需核实用待核。已识别项目后续实质进展用进展，首次明确B3用项目；B3新项目优先。T2以上具体技术任务或打样用技术；找设备或配置调研、尚无明确技术目标用选型。其余方向、泛询、材料清单用观察。不要把工艺登记直接变成项目。务必复核以下例外：仅联系、合作、专家介绍、渠道、历史交易选择分流。目标已定的技术问题即使没有意向也属于技术，商业选型未见指标属于选型。同客户同日复述同项目组合且未增加独立事件，必须标重复，不能仅标延续。
+最后检查：逐段扫描每个独立设备标题、不同工艺的独立购买意向。若一个已批而另一个仅待交流必须拆两项，后者不能借用前者预算。多设备标题分别给出各自片段。单一设备的待选工艺、附加腔体、部件、材料列表不能拆。既有项目的商务进展和新项目分开。日文「一台追加予定」「Q2に1台選定が必要」有明确数量、对象与投资时间为B3。単なる価格相談、仮見積、調査中是B2。既有机的出货、安装、验收、售后是存量，不能报新项目。没有客户主动采购动作的明确加工条件为技术 B0。名片术语无动作T1 B0。客户要求的数值才算T3。`
 
 export function inputRows(snapshot: ArchiveSnapshot, keys: string[]) {
   const wanted = new Set(keys)
@@ -160,7 +161,30 @@ export async function evaluateBatch(
           '\n只输出current的一个结果，id=S1。evidence仅给数字编号。无关联previous和prior填null。',
       )
       const raw = readModelJSON(answer) as { rows: Decision[] }
+      // Only explicit sub-IDs of the single current input can be folded into S1.
+      const [root, ...parts] = raw.rows
+      if (
+        parts.length &&
+        root.id === 'S1' &&
+        root.route !== '重复' &&
+        parts.every(
+          (part, i) =>
+            part.id === 'S1-' + (i + 2) &&
+            part.previous === null &&
+            part.route === '观察' &&
+            part.items.length > 0,
+        )
+      ) {
+        root.items.push(...parts.flatMap((p) => p.items))
+        raw.rows = [root]
+      }
       for (const row of raw.rows) {
+        if (
+          String(row.route) === '存量' &&
+          row.items.length &&
+          row.items.every((i) => i.state === '存量' && i.business === null)
+        )
+          row.route = '分流'
         if (row.previous === null && row.items[0]?.relation === '延续') row.previous = row.items[0].prior
         for (const item of row.items) {
           item.evidence = item.evidence.map((key) => {
@@ -238,6 +262,93 @@ export function reconcile(row: Decision, source: Source, history: Source[]) {
   if (first.business === 'B3' && !['待核', '进展', '分流'].includes(row.route)) row.route = '项目'
 }
 
+// An explicit investment schedule in the conclusion outweighs preliminary
+// discussion. Do not transfer one purchase decision to unrelated items.
+function reviewCommercialEvidence(row: Decision, s: Source) {
+  const item = row.items[0]
+  const notes = s.fields.备注?.trim() || ''
+  const conclusion = s.fields.结论 || ''
+  if (row.items.length === 1 && s.kind === '营业') {
+    if (
+      item.business === 'B3' &&
+      /技术论证后.{0,6}采购|验证通过后.{0,6}(?:下单|采购)/.test(s.fields.正文 || '') &&
+      !/已下单|已签约|预算已批|已发布招标/.test(conclusion)
+    ) {
+      item.business = 'B2'
+      row.route = item.technical >= 'T2' ? '技术' : '选型'
+      return
+    }
+    const plan = conclusion
+      .split(/[。；\n]/)
+      .find(
+        (line) =>
+          /(?:Q\s*[1-4]|年内|来年|\d+月)/i.test(line) &&
+          /\d+\s*台/.test(line) &&
+          /追加する予定|選定が必要|投資計画|購入する計画|導入予定/.test(line) &&
+          !/未定|予定なし|予定はない|未確定|しない|見送り|中止|次第|場合|延期|可能性|キャンセル/.test(line),
+      )
+    if (plan && item.business === 'B2' && item.state !== '存量' && plan.length <= 220) {
+      item.business = 'B3'
+      item.evidence = [...new Set([plan.trim(), ...item.evidence])].slice(0, 6)
+      if (row.route !== '进展') row.route = '项目'
+    }
+    if (
+      item.business === 'B3' &&
+      /価格相談|概算見積|初步询价/.test(s.fields.目的 || '') &&
+      !/予算充足|合意済|発注|预算已批|正式招标/.test(conclusion)
+    ) {
+      item.business = 'B2'
+      row.route = '选型'
+    }
+  }
+  if (s.kind !== '展会' || !notes) return
+  if (
+    row.items.length >= 3 &&
+    row.items.every((i) => i.technical <= 'T1' && i.business === 'B2') &&
+    /調査中|调研/.test(notes) &&
+    !/台|予算|预算|配置|機種|型号|見積|报价/.test(notes)
+  ) {
+    for (const i of row.items) i.business = 'B1'
+    row.route = '观察'
+  }
+  if (row.items.length !== 1) return
+  if (row.route === '选型' && item.technical <= 'T1' && item.business === 'B0') row.route = '观察'
+  if (/^(なし|无|暂无|无需求|仅交换名片)[。！]?$/.test(notes)) {
+    row.route = '分流'
+    item.technical = 'T0'
+    item.business = 'B0'
+    return
+  }
+  if (/顧客の顧客|下游客户可能|代客咨询/.test(notes)) {
+    row.route = '待核'
+    return
+  }
+  if (
+    /^(?:.*?に)?興味(?:が)?あ|索取资料|資料希望/.test(notes) &&
+    item.technical === 'T1' &&
+    item.business === 'B1'
+  )
+    row.route = '观察'
+  if (
+    item.technical >= 'T2' &&
+    item.business === 'B1' &&
+    !/商談|購入|見積|引合|调研|采购|咨询|興味|調査/.test(notes) &&
+    /(?:深さ|深度|孔径|直径|粗糙度|刻蚀速率|エッチング|膜厚)/.test(notes)
+  ) {
+    item.business = 'B0'
+    row.route = '技术'
+  }
+  if (
+    item.business === 'B2' &&
+    /調査中|调研/.test(notes) &&
+    !/\d+台|予算|预算|具体配置|機種|型号/.test(notes) &&
+    notes.split(/\n/).length >= 3
+  ) {
+    item.business = 'B1'
+    row.route = '观察'
+  }
+}
+
 // Resolve event-level consistency after all rows for a customer are available.
 // Candidates still need review before being counted as distinct projects.
 export function finalize(sources: Source[], decisions: Decision[]) {
@@ -248,7 +359,33 @@ export function finalize(sources: Source[], decisions: Decision[]) {
     const s = byId.get(row.id)!
     previous.set(row.id, row)
     if (row.route === '重复') continue
+    if (!['分流', '待核'].includes(row.route)) reviewCommercialEvidence(row, s)
     const main = row.items[0]
+    // A negotiation may reference the opening inquiry again after budget confirmation.
+    if (
+      main.relation === '延续' &&
+      main.prior &&
+      main.business === 'B3' &&
+      row.route === '项目' &&
+      s.kind === '营业' &&
+      s.fields.型号?.trim() &&
+      /交渉|议价|谈判/.test(s.fields.目的 || '')
+    ) {
+      const last = [...previous.values()].reverse().find((r) => {
+        const src = byId.get(r.id)!
+        return (
+          src.customer === s.customer &&
+          src.date &&
+          src.date < s.date &&
+          src.fields.型号 === s.fields.型号 &&
+          r.items[0]?.prior === main.prior &&
+          r.items[0].relation === '延续' &&
+          r.items[0].business === 'B3' &&
+          ['项目', '进展'].includes(r.route)
+        )
+      })
+      if (last) main.prior = row.previous = last.id
+    }
     const past = main.prior ? byId.get(main.prior) : undefined
     const before = main.prior ? previous.get(main.prior) : undefined
     const notes = s.fields.备注 || ''
@@ -274,10 +411,19 @@ export function finalize(sources: Source[], decisions: Decision[]) {
         }
       }
       if (
+        main.relation === '延续' &&
+        before.items[0]?.business === 'B2' &&
+        main.business === 'B3' &&
+        row.route === '进展'
+      )
+        row.route = '项目'
+      if (
+        main.relation === '延续' &&
         before.items[0]?.business === 'B3' &&
         main.business === 'B3' &&
         past.date !== s.date &&
-        /交渉|合意|谈判|延期|进展|结果/.test([s.fields.目的, s.fields.结论].join(' '))
+        row.route === '项目' &&
+        ['项目', '进展'].includes(before.route)
       )
         row.route = '进展'
     }

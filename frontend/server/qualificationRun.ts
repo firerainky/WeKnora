@@ -2,6 +2,7 @@ import { readFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import bench from '../../docs/poc/demand-trends/benchmark.json' with { type: 'json' }
 import { batches, finalize, parseBatch, type Source, type Decision } from './demandQualification'
+import check from '../../docs/poc/demand-trends/check.json' with { type: 'json' }
 import { code, score } from './qualificationScore'
 
 const dir = process.argv[2]
@@ -11,9 +12,11 @@ function read(name: string) {
 }
 const all: Decision[] = []
 const audit = []
-for (const name of ['regression', 'holdout'] as const) {
+const cohorts = { regression: bench.regression, holdout: bench.holdout, check }
+for (const name of Object.keys(cohorts) as (keyof typeof cohorts)[]) {
+  if (name === 'check' && !existsSync(join(dir, 'check-sources.json'))) continue
   const { rows: sources }: { rows: Source[] } = read(name + '-sources')
-  const gold = bench[name]
+  const gold = cohorts[name]
   if (sources.length !== Object.keys(gold).length || sources.some((s) => !Object.hasOwn(gold, s.id)))
     throw Error('样本集不一致')
   const { jobs, duplicate } = batches(sources)
