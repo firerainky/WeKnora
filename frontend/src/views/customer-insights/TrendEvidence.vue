@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { TrendObservation, TrendSource } from './demandTrends'
-const props = defineProps<{ item: TrendObservation; preview?: boolean }>()
+import type { TrendObservation, TrendSource, TrendDemand } from './demandTrends'
+const props = defineProps<{
+  item: TrendObservation
+  attribution?: TrendDemand['attribution']
+  preview?: boolean
+}>()
 const emit = defineEmits<{ source: [source: TrendSource] }>()
 const report = computed(() => props.item.report)
 const buyer = computed(() => {
   const p = props.item.parties
-  if (!p) return ''
-  if (p.issue === '买方未具名') return '另有采购方，名称待核'
+  if (!p || props.attribution === '登记线索') return ''
+  if (p.issue === '买方未具名') return '另有采购方，原文未具名'
   const key = (v: string) => v.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
   return key(p.buyer) === key(p.subject) ? '' : p.buyer
 })
@@ -40,8 +44,8 @@ const showQuote = computed(() => !sections.value.some((s) => s.quotes.includes(p
 <template>
   <div class="evidence">
     <small v-if="report">{{ [report.model, report.application].filter(Boolean).join(' · ') }}</small>
-    <dl v-if="item.parties">
-      <dt>客户主体</dt>
+    <dl v-if="item.parties && attribution !== '市场动态'">
+      <dt>{{ attribution || '客户主体' }}</dt>
       <dd>{{ item.parties.subject || '未明确' }}</dd>
       <template v-if="item.parties.unit">
         <dt>下属组织</dt>

@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { applyTrendReview } from './trendReview'
 import TrendEvidence from './TrendEvidence.vue'
 import { computed, ref, watch } from 'vue'
 import { countLayer, customers, directions, inLayer, layerRows, layers, type Layer } from './demandLayers'
 import {
   trendDimensions,
+  pendingReview,
+  type TrendDemand,
   type TrendDimension,
   type TrendFilter,
   type TrendState,
@@ -19,7 +22,13 @@ const props = defineProps<{
   preview?: boolean
 }>()
 const emit = defineEmits<{ start: []; source: [source: TrendSource] }>()
-const snapshot = computed(() => props.state.snapshot)
+const snapshot = computed(() => {
+  const s = props.state.snapshot
+  return s?.automatic ? applyTrendReview(s) : s
+})
+function comparison(d: TrendDemand) {
+  return d.comparisonId ? snapshot.value?.demands.find((x) => x.id === d.comparisonId) : undefined
+}
 const source = ref<TrendFilter>('all')
 const month = ref('')
 const layer = ref<Layer>('technical')
@@ -82,7 +91,7 @@ const filtered = computed(() => {
 const unit = computed(() => (layer.value === 'purchase' ? '家' : '项'))
 const unresolvedCount = computed(() =>
   countLayer(
-    filtered.value.filter((r) => !r.customerId),
+    filtered.value.filter((r) => !r.customerId && !r.attribution),
     layer.value,
   ),
 )
@@ -96,7 +105,7 @@ const groups = computed(() => {
   return [...map.values()]
 })
 const reviewOpen = ref(false)
-const pending = computed(() => snapshot.value?.demands.filter((d) => d.needsReview || !d.customerId) ?? [])
+const pending = computed(() => snapshot.value?.demands.filter(pendingReview) ?? [])
 const showAutomatic = ref(false)
 function toggleReview(automatic: boolean) {
   reviewOpen.value = !reviewOpen.value || showAutomatic.value !== automatic
@@ -106,7 +115,8 @@ const countedIn = computed(() => {
   const result = new Map<string, string>()
   for (const key of ['market', 'technical'] as const) {
     for (const row of inLayer(all.value, key)) {
-      if (!row.customerId) result.set(row.demandId, key === 'market' ? '已计入市场关注' : '已计入技术需求')
+      if (!row.customerId && !row.attribution)
+        result.set(row.demandId, key === 'market' ? '已计入市场关注' : '已计入技术需求')
     }
   }
   return result
@@ -219,8 +229,20 @@ watch(filtered, () => {
               <small v-if="!showAutomatic"> · {{ countedIn.get(d.id) || '暂未计入' }}</small>
             </summary>
             <article v-for="o in d.observations" :key="o.id">
-              <TrendEvidence :item="o" :preview="preview" @source="emit('source', $event)" />
+              <TrendEvidence
+                :item="o"
+                :attribution="d.attribution"
+                :preview="preview"
+                @source="emit('source', $event)"
+              />
             </article>
+            <template v-if="!showAutomatic && comparison(d)">
+              <b>请核对是否与以下事项属于同一项目</b>
+              <article v-for="other in comparison(d)?.observations" :key="other.id">
+                <b>{{ other.title }}</b>
+                <TrendEvidence :item="other" :preview="preview" @source="emit('source', $event)" />
+              </article>
+            </template>
           </details>
         </details>
       </section>
@@ -311,7 +333,9 @@ watch(filtered, () => {
         </p>
         <details v-for="rows in groups.slice(0, limit)" :key="layer + rows[0].demandId + month + source">
           <summary class="grid">
-            <strong>{{ rows[0].customer }} <small v-if="!rows[0].customerId">归属待核</small></strong
+            <strong
+              >{{ rows[0].customer }}
+              <small v-if="!rows[0].customerId">{{ rows[0].attribution || '归属待核' }}</small></strong
             ><span
               >{{ rows[0].item.title }} <small v-if="rows.length > 1">等 {{ rows.length }} 条</small></span
             ><span class="tag">{{
@@ -324,7 +348,12 @@ watch(filtered, () => {
           <article v-for="r in rows" :key="r.item.id">
             <b>{{ r.item.title }}</b> ·
             {{ layer === 'purchase' ? r.purchase : r.technical.grade + ' ' + r.technical.reason }}
-            <TrendEvidence :item="r.item" :preview="preview" @source="emit('source', $event)" />
+            <TrendEvidence
+              :item="r.item"
+              :attribution="r.attribution"
+              :preview="preview"
+              @source="emit('source', $event)"
+            />
           </article>
         </details>
         <button v-if="limit < groups.length" class="link more" @click="limit += 20">查看更多</button>
@@ -334,10 +363,10 @@ watch(filtered, () => {
           统计口径与资料覆盖 · {{ new Date(snapshot.publishedAt).toLocaleDateString('zh-CN') }} 更新
         </summary>
         <p>
-          市场关注和技术需求按事项去重，归属待核的事项照常计入。客户数和采购项目只统计已确认归属的客户。关联待核的事项暂不计入。同一客户可能涉及多项需求，各层、各月不可相加。月份按活动日期，横线表示无来源资料。
+          市场关注和技术需求按事项去重，归属待核的事项照常计入。联合登记、代询和仅有登记线索的事项不增加客户数。另有买方时不把采购计给需求单位。关联待核的事项暂不计入。同一客户可能涉及多项需求，各层、各月不可相加。月份按活动日期，横线表示无来源资料。
         </p>
         <p>
-          展会按线索识别，营业报告按完整记录分析，指标、验证和商务进展归入对应设备需求。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。未识别不代表没有需求。
+          展会按线索识别，营业报告按完整记录分析，指标、验证和商务进展归入对应设备需求。市场动态单列在自动处理记录中。仅有方向的事项计入市场关注，有具体任务或验收目标计入技术需求。采购单独核对预算落实、明确采购计划、实质谈判或正式招标与下单依据。未识别不代表没有需求。
         </p>
         <p>
           全部资料中 {{ pending.length }} 项待核，{{ snapshot.skippedSources?.length || 0 }}

@@ -1,3 +1,4 @@
+import { applyTrendReview, linkReviewReason } from '../src/views/customer-insights/trendReview'
 import type { TrendDemand, TrendSnapshot } from '../src/views/customer-insights/demandTrends'
 import type { TrendRecord } from './customerTrendModel'
 import { digest } from './customerArchiveModel'
@@ -182,7 +183,7 @@ export function resolveTrendReview(snapshot: TrendSnapshot, records: TrendRecord
         })
         continue
       }
-      hold('客户已确认，需区分独立需求与后续跟进')
+      hold(linkReviewReason)
       continue
     }
     if (d.needsReview) {
@@ -246,5 +247,5 @@ export function resolveTrendReview(snapshot: TrendSnapshot, records: TrendRecord
       reason: report ? '原表客户与最终客户一致' : '展会登记企业，备注未指向其他主体',
     })
   }
-  return { ...snapshot, demands, automatic }
+  return applyTrendReview({ ...snapshot, demands, automatic })
 }

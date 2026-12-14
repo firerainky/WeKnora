@@ -1,3 +1,6 @@
+import { applyTrendReview } from '../src/views/customer-insights/trendReview'
+import { pendingReview } from '../src/views/customer-insights/demandTrends'
+import { customers, inLayer, layerRows } from '../src/views/customer-insights/demandLayers'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { attachReportFollowUps, resolveTrendReview } from './trendResolution'
@@ -129,4 +132,103 @@ test('a future review conditional on the same validation stays with its primary 
   f.report!.commercial = []
   f.quote = '待AlN验证后参与评估'
   assert.equal(attachReportFollowUps(snapshot).demands.length, 2)
+})
+
+function disputed(row: number, company: string, issue: string, report = false) {
+  const e = fixture(row, company, report)
+  const o = e.demand.observations[0]
+  o.parties = { subject: company, unit: '', contact: '王工', buyer: '', evidence: '', issue }
+  e.demand.needsReview = true
+  e.demand.reviewReason = issue
+  if (report)
+    o.report = {
+      requirements: [],
+      context: [],
+      validation: [],
+      commercial: [],
+      copies: [],
+      model: '',
+      application: '',
+    }
+  return e
+}
+
+test('use registration without converting joint inquiries or purchasing intermediaries into customers', () => {
+  const a = disputed(1, '甲所', '主体不明'),
+    b = disputed(2, '甲厂/乙厂', '主体不明'),
+    c = disputed(3, '渠道商', '代询'),
+    d = disputed(4, '甲大学', '买方未具名', true)
+  a.demand.observations[0].parties!.subject = ''
+  d.demand.observations[0].report!.commercial = ['预算已落实']
+  const result = resolve(a, b, c, d)
+  assert.equal(result.demands.filter(pendingReview).length, 0)
+  assert.deepEqual(
+    result.demands.map((x) => x.attribution),
+    ['登记客户', '联合登记', '代询单位', '需求单位'],
+  )
+  assert.equal(result.demands[0].customer, '甲所')
+  const rows = layerRows(result)
+  assert.equal(customers(rows), 2)
+  assert.equal(inLayer(rows, 'purchase').length, 0)
+  assert.equal(applyTrendReview(result), result)
+  assert.equal(a.demand.needsReview, true)
+})
+test('keep explicit conflicts and unverifiable records pending; separate market background from actual projects', () => {
+  const a = disputed(1, '甲公司', '归属冲突'),
+    b = disputed(2, '甲大学', '主体不明', true),
+    c = disputed(3, '甲大学', '主体不明', true)
+  for (const e of [b, c]) {
+    const o = e.demand.observations[0]
+    o.quote = '产业基地动态，需长期跟进需求变化'
+    o.parties!.subject = ''
+  }
+  c.demand.observations[0].report!.requirements = ['明确需要刻蚀机']
+  const result = resolve(a, b, c)
+  assert.equal(result.automatic?.length, 1)
+  assert.equal(result.automatic?.[0].demand.id, b.demand.id)
+  assert.deepEqual(
+    result.demands.filter(pendingReview).map((d) => d.id),
+    [a.demand.id, c.demand.id],
+  )
+  assert.ok(resolveTrendReview({ demands: [b.demand] } as TrendSnapshot, []).demands.some(pendingReview))
+})
+
+function related(row: number, material: string, size: string, report = false) {
+  const e = disputed(row, '甲厂', '', report)
+  e.demand.customer = '甲厂'
+  e.demand.customerId = 'a'
+  const o = e.demand.observations[0]
+  o.materials = [{ name: material, status: 'required', role: '膜层' }]
+  o.processes = [{ name: '溅射', status: 'required', role: '' }]
+  o.products = ['薄膜设备']
+  o.quote = material + ' ' + size + '设备'
+  return e
+}
+test('merge a unique size and process match, retain both observations, never infer from customer alone', () => {
+  const known = related(1, 'AlN', '8英寸')
+  known.demand.needsReview = false
+  const a = related(2, 'AlN', '8inch'),
+    b = related(3, 'AlN', '12inch'),
+    c = related(4, 'TiN', '8inch')
+  const result = resolve(known, a, b, c)
+  assert.equal(result.demands[0].observations.length, 2)
+  assert.equal(result.demands.filter(pendingReview).length, 2)
+  assert.equal(result.demands[1].comparisonId, known.demand.id)
+  assert.equal(known.demand.observations.length, 1)
+  const another = related(5, 'AlN', '8寸')
+  another.demand.needsReview = false
+  assert.equal(resolve(known, another, a).demands.filter(pendingReview).length, 1)
+})
+test('split different materials in one inquiry and join a later explicit project restart', () => {
+  const known = related(1, 'AlN', '8英寸')
+  known.demand.needsReview = false
+  const a = related(1, 'TiN', '8英寸'),
+    b = related(3, 'AlN', '', true)
+  a.demand.id = 'other'
+  a.demand.observations[0].id = 'other'
+  b.demand.observations[0].report!.context = ['客户AlN项目已重启']
+  const result = resolve(known, a, b)
+  assert.equal(result.demands.length, 2)
+  assert.equal(result.demands[0].observations.length, 2)
+  assert.equal(result.demands.filter(pendingReview).length, 0)
 })

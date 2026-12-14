@@ -59,6 +59,7 @@ export function layerRows(snapshot: Pick<TrendSnapshot, 'demands'>) {
       .map((x) => ({
         ...x,
         purchase: customerId && !x.item.parties?.issue ? x.purchase : '',
+        attribution: d.attribution,
         customerId,
         customer: d.customer || x.item.parties?.subject || '主体未明确',
         demandId: d.id,

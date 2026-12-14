@@ -51,11 +51,14 @@ export type TrendDemand = {
   customerId: string | null
   customer: string
   reviewReason?: string
+  comparisonId?: string
+  attribution?: '登记客户' | '联合登记' | '代询单位' | '登记线索' | '需求单位' | '市场动态'
   needsReview: boolean
   observations: TrendObservation[]
 }
 
 export type TrendSnapshot = {
+  reviewPolicy?: number
   id: string
   publishedAt: string
   files: ArchiveFile[]
@@ -66,7 +69,7 @@ export type TrendSnapshot = {
   coverage?: TrendCoverage[]
   processMentions?: TrendProcessMention[]
   demands: TrendDemand[]
-  automatic?: { demand: TrendDemand; action: '归属' | '分流' | '重复'; reason: string }[]
+  automatic?: { demand: TrendDemand; action: '归属' | '分流' | '重复' | '关联'; reason: string }[]
 }
 
 export type TrendCoverage = { month: string; lead: number; report: number; skippedLead: number; skippedReport: number }
@@ -152,10 +155,14 @@ export function firstTrendDate(demand: TrendDemand) {
     .map(item => item.source.date).sort()[0] ?? ''
 }
 
+export function pendingReview(demand: TrendDemand) {
+  return demand.needsReview || (!demand.customerId && !demand.attribution)
+}
+
 export function demandStatus(demand: TrendDemand, source: TrendFilter) {
   const observations = demand.observations.filter(item => source === 'all' || item.source.kind === source)
   if (!observations.length) return 'hidden'
-  if (demand.needsReview || !demand.customerId) return 'review'
+  if (pendingReview(demand)) return 'review'
   return observations.some(item => item.stage === 'confirmed') ? 'confirmed' : 'interest'
 }
 
