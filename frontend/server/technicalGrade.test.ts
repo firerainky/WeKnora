@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyTechnical } from './technicalGrade'
+import { classifyTechnical } from '../src/views/customer-insights/technicalGrade'
 import { finalize, type Decision } from './demandQualification'
 
 const examples = {

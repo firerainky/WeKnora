@@ -1,3 +1,6 @@
+import { customers, directions, inLayer, layerRows, purchaseEvidence } from './demandLayers'
+import type { TrendSnapshot } from './demandTrends'
+
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { monthlyDemandTrend, rankTrends, trendCoverage, type TrendDemand, type TrendObservation } from './demandTrends'
@@ -31,4 +34,43 @@ test('merges process aliases and specificity at the parent level without double-
   assert.equal(row.customers.size, 1)
   assert.equal(row.demands.length, 1)
   assert.deepEqual(rankTrends([demand], 'report', 'processes', '2026-03'), [])
+})
+
+test('layers count unique customers and keep technical evidence independent of procurement', () => {
+  const demand: TrendDemand = {
+    id: 'one',
+    customerId: 'A',
+    customer: 'A',
+    needsReview: false,
+    observations: [
+      { ...lead, quote: 'PZT 溅射设备' },
+      { ...follow1, quote: '客户要求均匀性≤2%，预算已落实' },
+      { ...follow2, quote: '客户要求均匀性≤2%' },
+    ],
+  }
+  const rows = layerRows({
+    demands: [demand, { ...demand, needsReview: true }, { ...demand, customerId: null }],
+  } as TrendSnapshot)
+  assert.equal(rows.length, 3)
+  assert.equal(inLayer(rows, 'market').length, 0)
+  assert.equal(inLayer(rows.slice(0, 1), 'market').length, 1)
+  assert.equal(inLayer(rows, 'technical').length, 2)
+  assert.equal(customers(inLayer(rows, 'technical')), 1)
+  assert.equal(inLayer(rows, 'purchase').length, 1)
+  assert.equal(directions(rows, 'processes')[0].count, 1)
+})
+test('technical targets, speculation and spending figures do not prove procurement', () => {
+  for (const quote of [
+    '仅调研，计划采购1台',
+    '刻蚀深度50um，300万预算',
+    '如果预算已落实则计划采购1台',
+    '取消正式招标',
+    '预算尚未确定',
+    '预算申请中',
+    '已购入1台',
+    '装置1台を追加検討',
+  ])
+    assert.equal(purchaseEvidence(quote), '', quote)
+  for (const quote of ['正式招标', '预算已获批', '确定采购2台', '年内1台の設備を導入することを決定'])
+    assert.ok(purchaseEvidence(quote), quote)
 })

@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import labels from '../../docs/poc/demand-trends/technical-check.json' with { type: 'json' }
-import { classifyTechnical } from './technicalGrade'
+import { classifyTechnical } from '../src/views/customer-insights/technicalGrade'
 import { technicalEvidence, type Decision, type Source } from './demandQualification'
 
 const [dir, baseline, fresh, output] = process.argv.slice(2)

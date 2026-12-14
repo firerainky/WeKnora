@@ -137,7 +137,7 @@ export function demandStatus(demand: TrendDemand, source: TrendFilter) {
   return observations.some(item => item.stage === 'confirmed') ? 'confirmed' : 'interest'
 }
 
-function observationLabels(item: TrendObservation, dimension: TrendDimension) {
+export function observationLabels(item: TrendObservation, dimension: TrendDimension) {
   switch (dimension) {
     case 'products': return item.products
     case 'applications': return item.applications

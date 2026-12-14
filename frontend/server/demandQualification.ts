@@ -1,4 +1,4 @@
-import { classifyTechnical } from './technicalGrade'
+import { classifyTechnical } from '../src/views/customer-insights/technicalGrade'
 import Ajv2020 from 'ajv/dist/2020.js'
 import schema from '../../docs/poc/demand-trends/schema.json' with { type: 'json' }
 import type { ArchiveSnapshot } from '../src/views/customer-insights/customerArchive'
