@@ -1,3 +1,4 @@
+import type { AgentResult } from './agentReview'
 import { get, getDown, post } from '@/utils/request'
 import { archivePath, type ArchiveSnapshot } from './customerArchive'
 import type { ReviewReference, ReviewRequest, TechnicalReview } from './customerTechnicalReview'
@@ -15,6 +16,7 @@ export type ReviewHistoryInput = ReviewSubject & (
   | { kind: 'manual'; customerKey?: never; process?: ProcessKind }
 )
 export type ReviewHistoryOutcome =
+  | { status: 'completed'; agent: AgentResult; review?: never; workbook?: never; references?: never; notice?: never }
   | { status: 'completed' | 'partial'; review: TechnicalReview; references: ReviewReference[]; workbook?: EtchingWorkbookCase[]; notice?: string }
   | { status: 'completed' | 'partial'; workbook: EtchingWorkbookCase[]; review?: never; references?: never; notice?: string }
   | { status: 'failed'; error: string }
@@ -70,4 +72,10 @@ export async function loadTechnicalReviewMeasurements(id: string, signal: AbortS
 
 export function readTechnicalReviewWorkbook(id: string) {
   return getDown(`${path}/${id}/workbook`)
+}
+
+export async function runAgentReview(id: string, signal: AbortSignal) {
+  return (await post<{ data: ReviewHistoryOutcome }>(
+    `${path}/${id}/agent`, {}, { timeout: 480_000, signal },
+  )).data
 }

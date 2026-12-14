@@ -3,21 +3,20 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import type { KnowledgeReferenceLike, ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { ArchivedCompany } from './customerArchive'
-import type { Evidence } from './customerBrief'
+import AgentReviewResult from './AgentReviewResult.vue'
 import { visibleDemandConditions } from './customerDemands'
 import EtchingWorkbookReview from './EtchingWorkbookReview.vue'
 import type { EtchingWorkbookCase, EtchingWorkbookSource } from './etchingWorkbookReview'
-import { reviewProcessDemands, type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
+import { type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
 import { comparisonSourceTarget, type ProcessKind } from './processComparison'
 import {
-  prepareReview, reviewBlocker, reviewDemandText, reviewSearchQuery, reviewSourceExcerpt, reviewTopics,
+  reviewBlocker, reviewDemandText, reviewSourceExcerpt, reviewTopics,
   type ReviewReference,
 } from './customerTechnicalReview'
 import { buildTechnicalReviewRows, reviewEvidenceCondition } from './technicalReviewRows'
-import { useTechnicalReview } from './customerTechnicalReviewGenerator'
 import {
   finishTechnicalReview, listTechnicalReviews, loadTechnicalReviewMeasurements, readTechnicalReview, readTechnicalReviewWorkbook,
-  reviewHistoryLabels, startTechnicalReview,
+  reviewHistoryLabels, startTechnicalReview, runAgentReview,
   type ReviewArchiveSource, type ReviewHistoryInput, type ReviewHistoryOutcome, type ReviewHistoryRecord, type ReviewHistorySummary,
 } from './technicalReviewHistory'
 import { listQueuedReviewOutcomes, queueReviewOutcome, removeQueuedReviewOutcome, type PendingReviewOutcome } from './technicalReviewOutbox'
@@ -27,7 +26,6 @@ import type { SemiconLead } from './semiconLeads'
 const props = defineProps<{
   company?: ArchivedCompany
   snapshotId?: string
-  searchCapabilities: (query: string) => Promise<Evidence>
   sourcesLoading: boolean
 }>()
 const emit = defineEmits<{
@@ -56,14 +54,7 @@ const manualProcess = ref<ProcessKind | ''>('')
 const reviewInput = computed(() => props.company ? selectedTopic.value : {
   company: manualCompany.value.trim(), text: manualText.value.trim(),
 })
-const blocker = computed(() => {
-  const input = reviewInput.value
-  return input && ('records' in input || input.text) ? reviewBlocker(input) : ''
-})
-const canCompare = computed(() => !props.company && !!manualText.value.trim() &&
-  (!!manualProcess.value || reviewProcessDemands(manualText.value).groups.length > 0))
-const ready = computed(() => props.company ? !!selectedTopic.value && !blocker.value
-  : !!manualText.value.trim() && (!blocker.value || canCompare.value))
+const ready = computed(() => props.company ? !!selectedSources.value.length : !!manualText.value.trim())
 const latest = ref<ReviewHistoryOutcome>()
 const latestId = ref('')
 const historical = ref<ReviewHistoricalMeasurements>()
@@ -82,7 +73,6 @@ const previewError = ref('')
 const unsaved = ref<PendingReviewOutcome[]>([])
 const outboxError = ref('')
 const saving = ref(false)
-const generateReview = useTechnicalReview()
 const auth = useAuthStore()
 const activeOwner = computed(() => JSON.stringify([auth.effectiveTenantId, auth.currentUserId]))
 const owner = activeOwner.value
@@ -105,10 +95,12 @@ const workbookCases = computed(() => {
 })
 const workbookSourceAvailable = computed(() => !!detail.value?.workbookSaved)
 const demandText = computed(() => detail.value?.demand ?? (reviewInput.value ? reviewDemandText(reviewInput.value) : ''))
-const historicalReviewId = computed(() => detail.value
-  ? (shownOutcome.value && shownOutcome.value.status !== 'interrupted' ? detail.value.id : '')
-  : latestId.value)
-
+const agentResult = computed(() => {
+  const outcome = shownOutcome.value
+  return outcome && 'agent' in outcome ? outcome.agent : undefined
+})
+const historicalReviewId = computed(() => detail.value && !agentResult.value &&
+  (shownOutcome.value?.status === 'completed' || shownOutcome.value?.status === 'partial') ? detail.value.id : '')
 const rows = computed(() => buildTechnicalReviewRows(historical.value?.entries ?? [], result.value?.requirements ?? []))
 const expandedRow = ref('')
 const historicalFailures = computed(() => historical.value?.entries.filter(entry => entry.error) ?? [])
@@ -284,14 +276,12 @@ async function buildReview() {
   const company = props.company
   const snapshotId = props.snapshotId
   const process = manualProcess.value || undefined
-  const clarification = blocker.value
   clearResult()
   const controller = new AbortController()
   request = controller
   status.value = '正在登记初审需求…'
   const demand = reviewDemandText(input)
   let saved: ReviewHistorySummary | undefined
-  let outcome: ReviewHistoryOutcome = { status: 'interrupted' }
   try {
     let registration: ReviewHistoryInput
     if ('records' in input) {
@@ -306,29 +296,17 @@ async function buildReview() {
     if (!disposed) history.value = [saved, ...history.value.filter(row => row.id !== id)]
     if (controller.signal.aborted) return
     latestId.value = id
-    if (clarification) {
-      outcome = { status: 'partial', review: { requirements: [], questions: [clarification] }, references: [] }
-      return
-    }
-    status.value = '正在检索设备工艺能力库…'
-    const capabilities = await props.searchCapabilities(reviewSearchQuery(input))
+    status.value = '正在核对三库资料与设备实测…'
+    const outcome = await runAgentReview(id, controller.signal)
     if (controller.signal.aborted) return
-    const prepared = prepareReview(input, capabilities.items)
-    status.value = '正在核对需求和技术证据…'
-    const reviewed = await generateReview(prepared.request, controller.signal)
-    if (controller.signal.aborted) return
-    outcome = { status: reviewed.partial_response ? 'partial' : 'completed', review: reviewed, references: prepared.references, notice: capabilities.message }
+    latest.value = outcome
+    if (outcome.status === 'failed') error.value = outcome.error
   } catch (failure) {
     if (controller.signal.aborted) return
     const message = reviewError(failure, saved ? '技术初审生成失败，请重试。' : '未能登记初审需求，请重试。')
     error.value = message
-    outcome = { status: 'failed', error: message }
   } finally {
-    if (saved) {
-      if (!controller.signal.aborted) status.value = '正在保存初审记录…'
-      await saveOutcome({ id: saved.id, owner, customerKey: saved.customerKey, title: saved.title, outcome })
-      if (!controller.signal.aborted) latest.value = outcome
-    }
+    if (saved && !disposed) void loadHistory()
     request = undefined
     if (!disposed) status.value = ''
   }
@@ -345,14 +323,14 @@ async function buildReview() {
         <template v-if="detail.company"> · {{ detail.company }}</template>
         <template v-if="detail.process"> · {{ detail.process === 'etching' ? '刻蚀' : '成膜' }}</template>
       </p>
-      <details class="review-original" :open="!result && !workbookCases.length">
+      <details class="review-original" :open="!agentResult && !result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>
         <p class="quote">{{ detail.demand }}</p>
       </details>
       <p v-if="detail.outcome?.status === 'failed'" class="error">{{ detail.outcome.error }}</p>
       <p v-else-if="detail.status === 'pending'" class="muted">{{ shownOutcome ? '下方结果保存在此浏览器，等待写入历史。' : '需求已登记，结果尚未写入。' }}</p>
       <p v-else-if="detail.status === 'interrupted'" class="muted">本次初审在生成结果前中断。</p>
-      <p v-else-if="!result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
+      <p v-else-if="!agentResult && !result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
     </section>
     <section v-else class="review-card review-input">
       <h2>技术初审</h2>
@@ -403,7 +381,6 @@ async function buildReview() {
               placeholder="填写应用、材料或工艺，再补充可对照的指标或具体问题。例如 6 英寸蓝宝石刻蚀，目标深度 70 μm。" />
           </label>
         </template>
-        <p v-if="blocker" class="muted" role="status">{{ canCompare ? '可先查看历史案例。' : '暂不初审。' }}{{ blocker }}</p>
         <t-button v-if="!company || selectedTopic" type="submit" theme="primary"
           :loading="!!status || historicalLoading" :disabled="!ready || sourcesLoading || saving || detailLoading">
           {{ latestId ? '重新生成初审' : '生成初审' }}
@@ -419,7 +396,9 @@ async function buildReview() {
       <t-button variant="outline" :disabled="!!status || saving" @click="saveOutcome(record)">重试保存结果</t-button>
     </section>
     <p v-if="previewError" class="error" role="alert">{{ previewError }}</p>
-    <article v-if="result || historicalReviewId" class="review-card review-results" aria-labelledby="review-result-heading">
+    <AgentReviewResult v-if="agentResult" :key="agentResult.sessionId" :result="agentResult"
+      @source="emit('historicalSource', $event)" />
+    <article v-else-if="result || historicalReviewId" class="review-card review-results" aria-labelledby="review-result-heading">
       <h2 id="review-result-heading">初审结果</h2>
       <div v-if="rows.length" class="review-table" tabindex="0" role="region" aria-label="初审指标">
         <table>

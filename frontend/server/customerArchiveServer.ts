@@ -24,6 +24,9 @@ import { findEtchingFollowUp, type EtchingSourceChunk } from './etchingFollowUp'
 import { etchingWorkbookName } from '../src/views/customer-insights/etchingWorkbookReview'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
+import { reviewAgentName, reviewPrompt, reviewContract, reviewInstructions, parseAgentReview } from './technicalReviewAgent'
+import type { AgentResult } from '../src/views/customer-insights/agentReview'
+
 const { Pool } = pg
 if (!process.env.CUSTOMER_ARCHIVE_DATABASE_URL) throw new Error('CUSTOMER_ARCHIVE_DATABASE_URL is required')
 const pool = new Pool({
@@ -208,6 +211,10 @@ async function generateProfile(principal: Principal, session: { id: string; agen
     query, agent_id: session.agent, agent_enabled: false, reasoning_effort: 'off',
     web_search_enabled: false, disable_title: true,
   }, 180_000, signal)
+  return readAnswer(response)
+}
+
+async function readAnswer(response: Response, onEvent?: (event: any) => void) {
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
   if (!reader) throw new Error('问答接口没有返回数据流')
   let buffer = ''
@@ -224,6 +231,7 @@ async function generateProfile(principal: Principal, session: { id: string; agen
         const payload = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
         if (!payload) continue
         const event = JSON.parse(payload)
+        onEvent?.(event)
         if (event.response_type === 'answer' && typeof event.content === 'string') {
           output = event.data?.replace ? event.content : output + event.content
         } else if (event.response_type === 'complete') {
@@ -683,7 +691,7 @@ function visibleReviewOutcome(outcome: ReviewHistoryOutcome | null, libraries: L
 }
 
 function validReviewOutcome(outcome: ReviewHistoryOutcome) {
-  if (!outcome) return false
+  if (!outcome || typeof outcome !== 'object' || 'agent' in outcome) return false
   if (outcome.status === 'interrupted') return true
   if (outcome.status === 'failed') return typeof outcome.error === 'string' && outcome.error.length <= 1000
   if (outcome.status !== 'completed' && outcome.status !== 'partial') return false
@@ -746,6 +754,128 @@ async function technicalReviewWorkbook(req: IncomingMessage, res: ServerResponse
   return res.end(record.content)
 }
 
+const provisioning = new Map<string, Promise<string>>()
+const runningReviews = new Map<string, Promise<ReviewHistoryOutcome>>()
+
+async function ensureReviewAgent({ headers }: Principal, ids: string[]): Promise<string> {
+  const { data } = await upstreamJSON('/agents?creator=mine', headers)
+  const agents = data.filter(item => item.name === reviewAgentName && !item.is_builtin)
+  let agent = agents[0]
+  if (!agent) {
+    const { data: models } = await upstreamJSON('/models', headers)
+    const active = models.filter(m => m.id && m.type === 'KnowledgeQA' && m.status === 'active')
+    const model = active.find(m => m.is_default) ?? active[0]
+    const rerankers = models.filter(m => m.id && m.type === 'Rerank' && m.status === 'active')
+    const reranker = rerankers.find(m => m.is_default) ?? rerankers[0]
+    if (!reranker) throw new RequestError(409, '请先配置可用的 WeKnora 重排序模型')
+    if (!model) throw new RequestError(409, '请先配置可用的 WeKnora 问答模型')
+    agent = (await upstreamJSON('/agents', headers, {
+      name: reviewAgentName, config: {
+        agent_mode: 'smart-reasoning', agent_type: 'custom', model_id: model.id, rerank_model_id: reranker.id, system_prompt: reviewPrompt,
+        max_iterations: 2, max_completion_tokens: 16384, temperature: 0.1, allowed_tools: ['search_knowledge', 'read_document'],
+        knowledge_bases: ids, kb_selection_mode: 'selected', retrieve_kb_only_when_mentioned: false,
+        multi_turn_enabled: false, memory_enabled: false, web_search_enabled: false,
+        skills_selection_mode: 'none', mcp_selection_mode: 'none',
+      },
+    })).data
+  }
+  const cfg = agent?.config
+  if (agents.length > 1 || !agent?.id || cfg?.agent_mode !== 'smart-reasoning' || !cfg.system_prompt || !cfg.rerank_model_id ||
+    cfg.kb_selection_mode !== 'selected' || cfg.knowledge_bases?.length !== ids.length ||
+    !ids.every(id => cfg.knowledge_bases.includes(id)) || cfg.web_search_enabled || cfg.memory_enabled ||
+    cfg.web_fetch_enabled || cfg.skills_selection_mode !== 'none' || cfg.mcp_selection_mode !== 'none' ||
+    !cfg.allowed_tools?.length || cfg.allowed_tools.some(tool => !['search_knowledge','read_document'].includes(tool))) {
+    throw new RequestError(409, '请核对「ULVAC 技术初审专家」的唯一性、提示词、三个知识库和工具配置')
+  }
+  return agent.id
+}
+
+async function checkAgentSources(principal: Principal, result: AgentResult) {
+  const { report, references } = result
+  const citations = [...report.cases, ...report.metrics.flatMap(m => m.comparisons)].flatMap(item => item.citations)
+  await Promise.all(references.map(async ref => {
+    if (!ref.id || !principal.libraries.some(lib => lib.id === ref.knowledge_base_id)) throw new Error()
+    const { data } = await upstreamJSON('/chunks/by-id/' + encodeURIComponent(ref.id), principal.headers)
+    if (!data?.is_enabled || data.id !== ref.id || data.knowledge_id !== ref.knowledge_id ||
+      data.knowledge_base_id !== ref.knowledge_base_id ||
+      citations.some(c => c.chunk_id === ref.id && c.quote && !data.content?.includes(c.quote))) throw new Error()
+  }))
+}
+
+async function generateAgentReview(principal: Principal, input: ReviewHistoryInput): Promise<AgentResult> {
+  const { scope, headers } = principal
+  const ids = [sourceNames.capabilities, depositionJournalLibrary, sourceNames.meetings]
+    .map(name => selectLibrary(principal.libraries, name))
+  const pending = provisioning.get(scope) ?? ensureReviewAgent(principal, ids).finally(() => provisioning.delete(scope))
+  provisioning.set(scope, pending)
+  const agent_id = await pending
+  const refs = new Map<string, KnowledgeReferenceLike>()
+  function collect(items: (KnowledgeReferenceLike & { chunk_id?: string })[]) {
+    if (!Array.isArray(items)) return
+    for (const item of items) {
+      const id = item.chunk_id || item.id
+      if (!id || !item.knowledge_id || !ids.includes(item.knowledge_base_id || '') || (!item.content && !item.chunk_type?.startsWith('image_')) || refs.has(id)) continue
+      refs.set(id, { id, knowledge_id: item.knowledge_id, knowledge_base_id: item.knowledge_base_id,
+        knowledge_filename: item.knowledge_filename, knowledge_title: item.knowledge_title, chunk_type: item.chunk_type,
+        source_locators: item.source_locators, source_chunk_id: item.source_chunk_id, content: item.content })
+    }
+  }
+  const groups = await Promise.all(ids.map(async id => (await upstreamJSON('/knowledge-search', headers, {
+    query: input.demand.slice(0, 440), knowledge_base_ids: [id], match_count: 4,
+  })).data))
+  groups.forEach(collect)
+  let correction = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const passages = Array.from(refs.values()).slice(0, 16).map(ref => ({
+      chunk_id: ref.id, library: principal.libraries.find(lib => lib.id === ref.knowledge_base_id)?.name,
+      title: ref.knowledge_title, content: ref.content?.slice(0, 1400),
+    }))
+    const query = JSON.stringify({
+      demand: input.demand, process: input.process, contract: reviewContract, passages, correction, instructions: reviewInstructions,
+    })
+    const sessionId = (await upstreamJSON('/sessions', headers, { title: '技术初审 · ' + input.title.slice(0, 50) })).data?.id
+    if (!sessionId) throw new RequestError(502, '创建初审会话失败')
+    const response = await upstream('/agent-chat/' + encodeURIComponent(sessionId), headers, {
+      query, agent_id, agent_enabled: true, knowledge_base_ids: ids, web_search_enabled: false, disable_title: true,
+    }, 180_000)
+    let messageId = ''
+    const output = await readAnswer(response, event => {
+      messageId = event.assistant_message_id || messageId
+      if (event.finish_reason === 'incomplete') throw new RequestError(502, '智能体回答中断，请重试')
+      collect(event.knowledge_references)
+      collect(event.data?.references)
+      collect(event.data?.results)
+    })
+    try {
+      const result = { ...parseAgentReview(output, input.demand, [...refs.values()]), sessionId, messageId }
+      await checkAgentSources(principal, result)
+      return result
+    } catch (error) {
+      correction = '请重新生成完整 JSON。上次校验失败，' +
+        (error instanceof SyntaxError ? 'JSON 语法错误' : (error as Error).message || '原文已失效')
+    }
+  }
+  throw new RequestError(502, '初审结果未通过校验，请重试。' + correction.split('失败，').pop()?.slice(0, 120))
+}
+
+async function saveAgentReview(principal: Principal, id: string): Promise<ReviewHistoryOutcome> {
+  const { scope } = principal
+  const { rows: [record] } = await pool.query('SELECT input,outcome FROM customer_technical_reviews WHERE scope=$1 AND id=$2', [scope, id])
+  if (!record) throw new RequestError(404, '未找到初审记录')
+  if (record.input.kind === 'archive') requireArchiveLibraries(principal.libraries)
+  if (record.outcome) throw new RequestError(409, '初审已结束，请打开历史记录')
+  let outcome: ReviewHistoryOutcome
+  try {
+    outcome = { status: 'completed', agent: await generateAgentReview(principal, record.input) }
+  } catch (error) {
+    outcome = { status: 'failed', error: error instanceof RequestError ? error.message : '智能体未完成初审，请稍后重试。' }
+  }
+  const { rowCount } = await pool.query('UPDATE customer_technical_reviews SET outcome=$3 WHERE scope=$1 AND id=$2 AND outcome IS NULL',
+    [scope, id, outcome])
+  if (!rowCount) throw new RequestError(409, '初审已更新，请打开历史记录')
+  return outcome
+}
+
 async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse, principal: Principal, url: URL, id?: string) {
   const { scope } = principal
   if (!id && req.method === 'POST') return json(res, 201, await createTechnicalReview(principal, await readBody(req)))
@@ -770,6 +900,14 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
     if (!rows.length) return json(res, 404, '未找到初审记录')
     const record = rows[0]
     if (record.kind === 'archive') requireArchiveLibraries(principal.libraries)
+    if (record.outcome?.agent) {
+      try {
+        await checkAgentSources(principal, record.outcome.agent)
+      } catch {
+        return json(res, 200, { ...record, outcome: { status: 'failed', error: '引用已变化或暂时无法访问，已隐藏初审内容。' } })
+      }
+      return json(res, 200, record)
+    }
     return json(res, 200, { ...record, outcome: visibleReviewOutcome(record.outcome, principal.libraries) })
   }
   if (id && req.method === 'POST') {
@@ -1098,9 +1236,16 @@ createServer(async (req, res) => {
     if (!url.pathname.startsWith(archivePath)) return json(res, 404, '接口不存在')
     const route = url.pathname.slice(archivePath.length)
     const principal = await authorize(req)
-    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+)(\/workbook|\/historical-measurements)?)?$/.exec(route)
+    const reviewRoute = /^\/technical-reviews(?:\/([0-9a-f-]+)(\/agent|\/workbook|\/historical-measurements)?)?$/.exec(route)
     if (reviewRoute && (!reviewRoute[1] || reviewID.test(reviewRoute[1]))) {
       if (!reviewRoute[2]) return await technicalReviewHistory(req, res, principal, url, reviewRoute[1])
+      if (reviewRoute[2] === '/agent') {
+        if (req.method !== 'POST') return json(res, 405, '不支持此操作')
+        const key = principal.scope + ':' + reviewRoute[1]
+        const job = runningReviews.get(key) ?? saveAgentReview(principal, reviewRoute[1]).finally(() => runningReviews.delete(key))
+        runningReviews.set(key, job)
+        return json(res, 200, await job)
+      }
       if (reviewRoute[2] === '/historical-measurements') {
         if (req.method === 'POST') return json(res, 200, await readReviewHistoricalMeasurements(principal, reviewRoute[1]))
         return json(res, 405, '不支持此操作')

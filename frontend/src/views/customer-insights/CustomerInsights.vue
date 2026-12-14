@@ -414,10 +414,6 @@ function retrieveTechnicalEvidence(query: string) {
   return Promise.all([searchEvidence('meetings', query), searchEvidence('capabilities', query)])
 }
 
-function searchReviewCapabilities(query: string) {
-  return searchEvidence('capabilities', query)
-}
-
 function resetAnalysis() {
   searchVersion++
   briefRequest?.abort()
@@ -781,7 +777,7 @@ onBeforeUnmount(() => {
       <template v-if="isManualReview">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
-          :search-capabilities="searchReviewCapabilities" :sources-loading="isLoading"
+          :sources-loading="isLoading"
           @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @historical-source="openReviewSource" />
         <ProcessComparison :key="`process-history:${auth.effectiveTenantId}:${auth.currentUserId}`"
           :initially-open="showLegacyComparisonHistory" />
@@ -1082,7 +1078,7 @@ onBeforeUnmount(() => {
           </div>
           <CustomerTechnicalReview v-else-if="customerTab === 'review'"
             :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
-            :company="selectedCompany" :snapshot-id="archive.snapshot?.id" :search-capabilities="searchReviewCapabilities"
+            :company="selectedCompany" :snapshot-id="archive.snapshot?.id"
             :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @historical-source="openReviewSource" />
           <section v-else class="ucip-panel card">
             <h2>跟进与技术证据</h2>
