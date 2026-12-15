@@ -341,6 +341,8 @@ async function buildReview() {
         <template v-if="detail.company"> · {{ detail.company }}</template>
         <template v-if="detail.process"> · {{ detail.process === 'etching' ? '刻蚀' : '成膜' }}</template>
       </p>
+      <router-link v-if="detail.kind === 'demand' && detail.linkedDemand && !detail.legacyProcess" class="source-link"
+        :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: detail.linkedSnapshot, demand: detail.linkedDemand } }">核对需求并重新初审</router-link>
       <p v-if="detail.legacyProcess" class="muted">历史简版报告仅列出当时选用的资料。未列出实测值的指标可重新初审。</p>
       <details class="review-original" :open="!agentResult && !result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>

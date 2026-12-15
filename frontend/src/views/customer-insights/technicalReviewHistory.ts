@@ -40,6 +40,8 @@ export type ReviewHistoryRecord = ReviewHistorySummary & {
   demand: string
   process: ProcessKind | null
   outcome: ReviewHistoryOutcome | null
+  linkedDemand?: string
+  linkedSnapshot?: string
   archiveSource: ReviewArchiveSource | null
   workbookSaved: boolean
 }

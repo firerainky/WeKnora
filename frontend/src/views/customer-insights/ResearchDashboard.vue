@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReviewInsightsPanel from './ReviewInsightsPanel.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import CustomerInsightsHeader from './CustomerInsightsHeader.vue'
@@ -241,6 +242,7 @@ onBeforeUnmount(() => {
           <button class="run" :disabled="starting || running || loading" @click="start">{{ running || starting ? '分析中…' : snapshot ? '重新分析' : '启动研发研判' }}</button>
         </section>
         <p v-if="snapshot && snapshot.findingsVersion !== 3" class="notice">正在查看历史版本。重新分析后可查看智能体对各课题的能力评估与前沿信号。</p>
+        <ReviewInsightsPanel :key="JSON.stringify([auth.effectiveTenantId, auth.currentUserId])" />
         <ResearchWorkbench v-if="snapshot" :snapshot="snapshot" :topics="topics" :recommendations="recommendations"
           :collaborations="collaborations" :brief="briefItems" />
       </template>

@@ -340,7 +340,11 @@ watch(filtered, () => {
             }}</span
             ><small>{{ rows[0].item.source.date || '日期不详' }}</small>
           </summary>
-          <router-link v-if="!preview && layer === 'technical' && rows[0].customerId && snapshot"
+          <router-link v-if="!preview && state.reviews?.[rows[0].demandId]" class="link"
+            :to="{ name: 'customerInsightTechnicalReview', query: { review: state.reviews[rows[0].demandId] } }">
+            查看初审
+          </router-link>
+          <router-link v-else-if="!preview && layer === 'technical' && rows[0].customerId && snapshot"
             class="link" :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: snapshot.id, demand: rows[0].demandId } }">
             核对需求并初审
           </router-link>

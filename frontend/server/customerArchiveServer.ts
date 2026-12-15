@@ -1,3 +1,4 @@
+import { reviewInsights, type LinkedReview } from './reviewInsights'
 import { trendReviewInput } from './trendReviewInput'
 import { backend, upstream, upstreamJSON, selectLibrary, readAnswer, RequestError, type Headers, type Library, type Principal } from './insightsClient'
 import { checkAgentSources, generateAgentReview } from './technicalReviewService'
@@ -569,6 +570,20 @@ type ReviewHistorySubmission = ReviewHistoryInput | (Omit<Extract<ReviewHistoryI
   kind: 'unrecorded' | 'hypothetical'
 })
 
+// Only full agent reports linked by the server to the current demand publication.
+async function linkedReports(principal: Principal, includeReport = true) {
+  return pool.query<LinkedReview>(`SELECT DISTINCT ON (r.input->>'demandId') r.id,
+    r.input->>'demandId' AS "demandId", r.input->>'customerId' AS "customerId",
+    r.input->>'company' AS company, CASE WHEN $3 THEN r.outcome->'agent' END AS agent
+    FROM customer_technical_reviews r JOIN customer_archive_publications p
+      ON p.scope=$2 AND p.snapshot->>'id'=r.input->>'snapshotId'
+    WHERE r.scope=$1 AND r.input->>'kind'='demand' AND r.input ? 'customerId'
+      AND r.outcome->>'status'='completed' AND r.outcome#>>'{agent,report,schema_version}'='0.2'
+      AND r.outcome#>>'{agent,processOnly}' IS DISTINCT FROM 'true'
+    ORDER BY r.input->>'demandId', r.created_at DESC, r.id DESC`,
+  [principal.scope, publicationKey(principal.scope, 'trends'), includeReport])
+}
+
 async function currentReviewInput(principal: Principal, snapshot: string, demand: string) {
   requireArchiveLibraries(principal.libraries)
   const publication = await trendPublication(principal)
@@ -746,6 +761,7 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
   }
   if (id && req.method === 'GET') {
     const { rows } = await pool.query(`SELECT ${reviewSummaryColumns}, input->>'demand' AS demand, input->>'process' AS process,
+      CASE WHEN input ? 'customerId' THEN input->>'demandId' END AS "linkedDemand", input->>'snapshotId' AS "linkedSnapshot",
       archive_source AS "archiveSource", workbook_source IS NOT NULL AS "workbookSaved", outcome
       FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
     if (!rows.length) return json(res, 404, '未找到初审记录')
@@ -1124,7 +1140,12 @@ createServer(async (req, res) => {
     if (route === '/trends/review-input' && req.method === 'GET') {
       return json(res, 200, await currentReviewInput(principal, url.searchParams.get('snapshot') || '', url.searchParams.get('demand') || ''))
     }
-    if (route === '/trends' && req.method === 'GET') return json(res, 200, await trendPublication(principal))
+    if (route === '/trends' && req.method === 'GET') {
+      const publication = await trendPublication(principal)
+      const { rows } = await linkedReports(principal, false)
+      const reviews = Object.fromEntries(rows.map(r => [r.demandId, r.id]))
+      return json(res, 200, { ...publication, reviews })
+    }
     if (route === '/trends/refresh' && req.method === 'POST') {
       await startJob(principal, 'trends')
       return json(res, 202, null)
@@ -1133,6 +1154,10 @@ createServer(async (req, res) => {
     if (route === '/research/refresh' && req.method === 'POST') {
       await startJob(principal, 'research')
       return json(res, 202, null)
+    }
+    if (route === '/research-v2/technical-reviews' && req.method === 'GET') {
+      const { rows } = await linkedReports(principal)
+      return json(res, 200, await reviewInsights(rows, agent => checkAgentSources(principal, agent)))
     }
     if (route === '/research-v2' && req.method === 'GET') {
       return json(res, 200, { ...await state(jobKey(principal, 'research-v2')), analysisScope: 'all' })

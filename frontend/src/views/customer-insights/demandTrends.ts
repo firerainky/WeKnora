@@ -89,7 +89,7 @@ export function trendCoverage(sources: TrendSource[], skipped: TrendSource[]): T
   return [...months.values()].sort((a, b) => a.month.localeCompare(b.month))
 }
 
-export type TrendState = { snapshot: TrendSnapshot | null; job: ArchiveJob | null }
+export type TrendState = { reviews?: Record<string, string>; snapshot: TrendSnapshot | null; job: ArchiveJob | null }
 
 export function trendLabelKey(name: string) {
   return name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
