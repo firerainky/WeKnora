@@ -143,7 +143,7 @@ async function openWorkbookRecord(record: EtchingWorkbookCase) {
     const { sheet, row, material } = record
     emit('workbookSource', { blob, sheet, row, material })
   } catch {
-    if (!disposed && outcome === shownOutcome.value) previewError.value = '无法打开本次初审保存的刻蚀原表。'
+    if (!disposed && outcome === shownOutcome.value) previewError.value = '无法打开本次评估保存的刻蚀原表。'
   }
 }
 
@@ -168,7 +168,7 @@ onMounted(() => {
   if (fromTrend) {
     void loadTrendReviewInput(String(route.query.snapshot || ''), String(route.query.demand))
       .then(input => { if (!disposed) draft.value = input })
-      .catch(e => { if (!disposed) draftError.value = reviewError(e, '无法读取需求，请返回需求趋势重新选择。') })
+      .catch(e => { if (!disposed) draftError.value = reviewError(e, '无法读取需求，请返回需求分析重新选择。') })
   } else if (!props.company && typeof route.query.review === 'string' && /^[0-9a-f-]{36}$/.test(route.query.review)) {
     void openHistory(route.query.review)
   }
@@ -207,7 +207,7 @@ async function loadHistory(more = false) {
     historyMore.value = page.more
     reconcilePendingOutcomes()
   } catch {
-    if (!disposed && version === historyVersion) historyError.value = '读取初审记录失败，请重试。'
+    if (!disposed && version === historyVersion) historyError.value = '读取评估记录失败，请重试。'
   } finally {
     if (!disposed && version === historyVersion) historyLoading.value = false
   }
@@ -224,7 +224,7 @@ async function openHistory(id: string) {
     await nextTick()
     detailHeading.value?.focus()
   } catch {
-    if (!disposed) historyError.value = '打开初审记录失败，请重试。'
+    if (!disposed) historyError.value = '打开评估记录失败，请重试。'
   } finally {
     if (!disposed) detailLoading.value = false
   }
@@ -239,7 +239,7 @@ async function restorePendingOutcomes() {
       .map(record => [record.id, record])).values()]
     reconcilePendingOutcomes()
   } catch {
-    if (!disposed) outboxError.value = '此浏览器无法读取待保存的初审结果。'
+    if (!disposed) outboxError.value = '此浏览器无法读取待保存的评估结果。'
   }
 }
 
@@ -294,7 +294,7 @@ async function buildReview() {
   clearResult()
   const controller = new AbortController()
   request = controller
-  status.value = '正在判断是否具备初审条件…'
+  status.value = '正在判断是否具备评估条件…'
   const demand = reviewDemandText(input)
   let saved: ReviewHistorySummary | undefined
   try {
@@ -320,7 +320,7 @@ async function buildReview() {
     if (outcome.status === 'failed') error.value = outcome.error
   } catch (failure) {
     if (controller.signal.aborted) return
-    const message = reviewError(failure, saved ? '技术初审生成失败，请重试。' : '未能登记初审需求，请重试。')
+    const message = reviewError(failure, saved ? '评估报告生成失败，请重试。' : '未能登记评估需求，请重试。')
     if (!saved && (failure as { status?: number })?.status === 422) refusal.value = message
     else error.value = message
   } finally {
@@ -334,7 +334,7 @@ async function buildReview() {
 <template>
   <div class="review-page">
     <section v-if="detail" class="review-card" aria-labelledby="review-detail-heading">
-      <button type="button" class="source-link" @click="detail = undefined; previewError = ''">返回初审列表</button>
+      <button type="button" class="source-link" @click="detail = undefined; previewError = ''">返回技术评估列表</button>
       <h2 id="review-detail-heading" ref="detailHeading" tabindex="-1">{{ detail.title }}</h2>
       <p class="source-meta">
         {{ new Date(detail.createdAt).toLocaleString('zh-CN') }} · {{ reviewHistoryLabels[detail.kind] }} · {{ reviewHistoryLabels[detail.status] }}
@@ -342,27 +342,27 @@ async function buildReview() {
         <template v-if="detail.process"> · {{ detail.process === 'etching' ? '刻蚀' : '成膜' }}</template>
       </p>
       <router-link v-if="detail.kind === 'demand' && detail.linkedDemand && !detail.legacyProcess" class="source-link"
-        :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: detail.linkedSnapshot, demand: detail.linkedDemand } }">核对需求并重新初审</router-link>
-      <p v-if="detail.legacyProcess" class="muted">历史简版报告仅列出当时选用的资料。未列出实测值的指标可重新初审。</p>
+        :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: detail.linkedSnapshot, demand: detail.linkedDemand } }">核对需求并重新评估</router-link>
+      <p v-if="detail.legacyProcess" class="muted">历史简版报告仅列出当时选用的资料。未列出实测值的指标可重新评估。</p>
       <details class="review-original" :open="!agentResult && !result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>
         <p class="quote">{{ detail.demand }}</p>
       </details>
       <p v-if="detail.outcome?.status === 'failed'" class="error">{{ detail.outcome.error }}</p>
       <p v-else-if="detail.status === 'pending'" class="muted">{{ shownOutcome ? '下方结果保存在此浏览器，等待写入历史。' : '需求已登记，结果尚未写入。' }}</p>
-      <p v-else-if="detail.status === 'interrupted'" class="muted">本次初审在生成结果前中断。</p>
-      <p v-else-if="!agentResult && !result && !workbookCases.length" class="muted">当前无法查看本次初审的技术资料。</p>
+      <p v-else-if="detail.status === 'interrupted'" class="muted">本次评估在生成结果前中断。</p>
+      <p v-else-if="!agentResult && !result && !workbookCases.length" class="muted">当前无法查看本次评估的技术资料。</p>
     </section>
     <section v-else class="review-card review-input">
-      <h2>技术初审</h2>
+      <h2>技术可行性评估</h2>
       <form @submit.prevent="buildReview">
         <template v-if="fromTrend">
-          <router-link class="source-link" :to="{ name: 'customerInsights', query: { tab: 'trends' } }">返回需求趋势</router-link>
+          <router-link class="source-link" :to="{ name: 'customerInsights', query: { tab: 'trends' } }">返回需求分析</router-link>
           <p v-if="draftError" class="error" role="alert">{{ draftError }}</p>
           <p v-else-if="!draft" role="status">正在读取技术要求…</p>
           <template v-else>
             <h3>{{ draft.company }}</h3>
-            <p class="muted">以下为该事项全部日期的技术要求。请核对原文，确认属于同一项目后生成初审。</p>
+            <p class="muted">以下汇总了该事项历次记录中的技术要求。请核对原文，确认属于同一项目后再生成评估报告。</p>
             <div v-for="(entry, index) in draft.evidence" :key="index">
               <small>{{ entry.date }} · {{ entry.kind === 'lead' ? '展会线索' : '营业报告' }} · {{ entry.sheet }} 第 {{ entry.row }} 行</small>
               <details v-if="entry.context.length">
@@ -421,11 +421,11 @@ async function buildReview() {
         </template>
         <t-button v-if="!company || selectedTopic" type="submit" theme="primary"
           :loading="!!status || historicalLoading" :disabled="!ready || sourcesLoading || saving || detailLoading">
-          {{ latestId ? '重新生成初审' : '生成初审' }}
+          {{ latestId ? '重新生成评估报告' : '生成评估报告' }}
         </t-button>
       </form>
       <p v-if="status" class="muted" role="status">{{ status }}</p>
-      <p v-if="refusal" role="status" class="muted"><strong>未发起初审</strong>　{{ refusal }}</p>
+      <p v-if="refusal" role="status" class="muted"><strong>未发起评估</strong>　{{ refusal }}</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
     </section>
 
@@ -438,8 +438,8 @@ async function buildReview() {
     <AgentReviewResult v-if="agentResult" :key="agentResult.sessionId" :result="agentResult" :in-history="!!detail"
       @source="emit('historicalSource', $event)" />
     <article v-else-if="result || historicalReviewId" class="review-card review-results" aria-labelledby="review-result-heading">
-      <h2 id="review-result-heading">初审结果</h2>
-      <div v-if="rows.length" class="review-table" tabindex="0" role="region" aria-label="初审指标">
+      <h2 id="review-result-heading">评估结果</h2>
+      <div v-if="rows.length" class="review-table" tabindex="0" role="region" aria-label="评估指标">
         <table>
           <thead><tr><th scope="col">指标</th><th scope="col">需求</th><th scope="col">历史实测</th><th scope="col">判断</th></tr></thead>
           <tbody>
@@ -537,12 +537,12 @@ async function buildReview() {
 
     <section v-if="!detail" class="review-card" aria-labelledby="review-history-heading" :aria-busy="historyLoading || detailLoading">
       <div class="review-list-heading">
-        <h2 id="review-history-heading">{{ company ? '该客户的技术初审记录' : '技术初审记录' }}</h2>
+        <h2 id="review-history-heading">{{ company ? '该客户的技术评估记录' : '技术评估记录' }}</h2>
         <t-button size="small" variant="outline" :loading="historyLoading" @click="loadHistory()">刷新记录</t-button>
       </div>
       <p v-if="historyError" class="error" role="alert">{{ historyError }}</p>
-      <p v-else-if="!history.length" class="muted">{{ historyLoading ? '正在读取初审记录…' : '暂无初审记录。' }}</p>
-      <div v-if="history.length" class="review-table history-table" tabindex="0" role="region" aria-label="初审历史列表">
+      <p v-else-if="!history.length" class="muted">{{ historyLoading ? '正在读取评估记录…' : '暂无评估记录。' }}</p>
+      <div v-if="history.length" class="review-table history-table" tabindex="0" role="region" aria-label="评估历史列表">
         <table>
           <thead><tr><th scope="col">需求</th><th scope="col">客户</th><th scope="col">来源</th><th scope="col">发起时间</th><th scope="col">状态</th></tr></thead>
           <tbody>

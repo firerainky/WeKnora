@@ -24,17 +24,17 @@ onMounted(load)
 
 <template>
   <section class="ucip-panel review-insights">
-    <h3>技术初审 · 跨客户指标对照</h3>
-    <p v-if="failed" role="alert">读取初审失败。<button @click="load">重试</button></p>
-    <p v-else-if="!result" role="status">正在核验初审来源…</p>
+    <h3>技术评估 · 跨客户指标对照</h3>
+    <p v-if="failed" role="alert">读取评估失败。<button @click="load">重试</button></p>
+    <p v-else-if="!result" role="status">正在核验评估来源…</p>
     <template v-else>
-      <p v-if="result.hidden">有 {{ result.hidden }} 份初审无法核验引用，已从统计中排除。</p>
-      <p v-if="!result.reviewed">当前需求版本暂无可汇总的完整初审。
-        <RouterLink :to="{ name: 'customerInsights', query: { tab: 'trends' } }">从明确技术需求发起初审</RouterLink>
+      <p v-if="result.hidden">有 {{ result.hidden }} 份评估报告无法核验引用，已从统计中排除。</p>
+      <p v-if="!result.reviewed">当前需求版本暂无可汇总的完整评估报告。
+        <RouterLink :to="{ name: 'customerInsights', query: { tab: 'trends' } }">从明确技术需求发起评估</RouterLink>
       </p>
       <template v-else>
-        <p>按当前需求版本每个事项最近一次完成的初审汇总，共 {{ result.reviewed }} 项。按材料、工艺和指标同名归组，客户数按组去重。请逐条核对不同目标和实测条件。</p>
-        <label>筛选初审判断
+        <p>按当前需求版本每个事项最近一次完成的评估汇总，共 {{ result.reviewed }} 项。按材料、工艺和指标同名归组，客户数按组去重。请逐条核对不同目标和实测条件。</p>
+        <label>筛选评估判断
           <select v-model="status">
             <option value="">全部</option>
             <option v-for="(label, key) in metricLabels" :key="key" :value="key">{{ label }}</option>
@@ -46,7 +46,7 @@ onMounted(load)
             <small>全组 {{ topic.customers }} 家客户 · 当前 {{ topic.signals.length }} 条</small>
           </summary>
           <article v-for="(item, j) in topic.signals" :key="j">
-            <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { review: item.reviewId } }">{{ item.company }} · 查看初审 ↗</RouterLink>
+            <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { review: item.reviewId } }">{{ item.company }} · 查看评估 ↗</RouterLink>
             <p>{{ item.target }}</p>
             <p v-if="item.readings.length">实测记录　{{ item.readings.join('；') }}</p>
             <strong>{{ metricLabels[item.status] }}</strong> · {{ reviewActions[item.status] }}

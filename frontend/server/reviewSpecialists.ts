@@ -128,8 +128,8 @@ export async function specialists(principal: Principal, stages: Stage[]) {
     const [name] = roles[role]
     let correction = ''
     for (const attempt of [1, 2]) {
-      const sessionId = (await upstreamJSON('/sessions', headers, { title: '技术初审 · ' + name })).data?.id
-      if (!sessionId) throw new RequestError(502, '创建初审会话失败')
+      const sessionId = (await upstreamJSON('/sessions', headers, { title: '技术评估 · ' + name })).data?.id
+      if (!sessionId) throw new RequestError(502, '创建评估会话失败')
       const stage = { name, sessionId, messageId: '', attempt }
       stages.push(stage)
       try {

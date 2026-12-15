@@ -4,13 +4,13 @@ import { readModelJSON, screenDemand } from './reviewScreening'
 
 test('noise never starts a model session', async () => {
   for (const demand of ['咕咕咕', '。。。', 'hello!', '测试']) {
-    assert.match(await screenDemand(demand, async () => assert.fail('model called')) || '', /没有可初审/)
+    assert.match(await screenDemand(demand, async () => assert.fail('model called')) || '', /没有可评估/)
   }
 })
 
 test('refusal is specific and does not repeat generated advice', async () => {
   for (const [decision, label] of Object.entries({
-    unrelated: '没有可初审', missing_subject: '加工对象', missing_process: '工艺', missing_goal: '目标',
+    unrelated: '没有可评估', missing_subject: '加工对象', missing_process: '工艺', missing_goal: '目标',
   })) {
     const refusal = await screenDemand('希望采购设备', async () => JSON.stringify({ decision, answer: 'unsafe advice' }))
     assert.ok(refusal?.includes(label))

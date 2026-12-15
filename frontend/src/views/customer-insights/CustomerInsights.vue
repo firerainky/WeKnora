@@ -307,7 +307,7 @@ async function readTrends() {
     } else trends.value = response.data
     if (trends.value.job?.state === 'running' && activeTab.value === 'trends') trendsTimer = setTimeout(readTrends, 2000)
   } catch (error) {
-    if (version === trendsVersion) trendsError.value = sourceLoadMessage(error, '读取需求趋势失败')
+    if (version === trendsVersion) trendsError.value = sourceLoadMessage(error, '读取需求分析失败')
   } finally {
     if (version === trendsVersion) trendsLoading.value = false
   }
@@ -327,7 +327,7 @@ async function startTrends() {
       await readTrends()
     }
   } catch (error) {
-    if (version === trendsVersion) trendsError.value = sourceLoadMessage(error, '启动趋势分析失败')
+    if (version === trendsVersion) trendsError.value = sourceLoadMessage(error, '启动需求分析失败')
   } finally {
     if (version === trendsVersion) trendsStarting.value = false
   }
@@ -1029,7 +1029,7 @@ onBeforeUnmount(() => {
           <nav class="tabs profile-navigation" aria-label="客户档案内容">
             <button type="button" :aria-current="customerTab === 'profile' ? 'page' : undefined" @click="showCustomerTab('profile')">需求与活动</button>
             <button type="button" :aria-current="customerTab === 'brief' ? 'page' : undefined" @click="showCustomerTab('brief')">客户简报</button>
-            <button type="button" :aria-current="customerTab === 'review' ? 'page' : undefined" @click="showCustomerTab('review')">技术初审</button>
+            <button type="button" :aria-current="customerTab === 'review' ? 'page' : undefined" @click="showCustomerTab('review')">技术评估</button>
           </nav>
           <div v-if="customerTab === 'profile'" class="profile-content">
             <section class="ucip-panel card">
@@ -1123,7 +1123,7 @@ onBeforeUnmount(() => {
               <button type="button" :aria-pressed="directoryView === 'all'" @click="showDirectory('all')">全部客户</button>
               <button type="button" :aria-pressed="directoryView === 'reports'" @click="showDirectory('reports')">有营业报告</button>
               <button type="button" class="directory-review-filter" :aria-pressed="directoryView === 'review'" @click="showDirectory('review')">
-                <t-icon name="check-circle" aria-hidden="true" /> 可初审客户
+                <t-icon name="check-circle" aria-hidden="true" /> 可发起评估的客户
                 <span v-if="archive.snapshot" class="directory-filter-count">{{ reviewCompanyCount }}</span>
               </button>
               <select v-if="followUpOptions.length" v-model="followUpFilter" aria-label="按跟进状态筛选">
@@ -1136,11 +1136,11 @@ onBeforeUnmount(() => {
               {{ archiveLoading ? '正在读取已发布档案…' : '暂无已发布档案。整理完成后，客户会显示在这里。' }}
             </p>
             <p v-else-if="!filteredCompanies.length" class="directory-notice" role="status">
-              {{ directoryView === 'review' ? '没有符合当前筛选条件的可初审客户。' : '没有匹配的客户。' }}
+              {{ directoryView === 'review' ? '当前筛选范围内暂无可发起评估的客户。' : '没有匹配的客户。' }}
             </p>
             <template v-else>
               <div class="directory-columns" aria-hidden="true">
-                <span>公司名称</span><span>客户行业划分</span><span>跟进状态</span><span>技术初审</span><span>最近进展</span><span></span>
+                <span>公司名称</span><span>客户行业划分</span><span>跟进状态</span><span>技术评估</span><span>最近进展</span><span></span>
               </div>
               <ul class="customer-list">
                 <li v-for="{ company, progress, followUp, reviewCount } in directoryRows" :key="company.key">
@@ -1161,10 +1161,10 @@ onBeforeUnmount(() => {
                       <span class="directory-status-chip" :class="{ 'is-neutral': followUp === '待确认' || followUp === '待分析' }">{{ followUp }}</span>
                     </span>
                     <span class="directory-review">
-                      <span class="directory-cell-label">技术初审</span>
+                      <span class="directory-cell-label">技术评估</span>
                       <span v-if="reviewCount" class="directory-review-chip is-ready">
                         <t-icon name="check-circle-filled" aria-hidden="true" />
-                        可初审 <span class="directory-review-count">{{ reviewCount }} 条</span>
+                        可评估 <span class="directory-review-count">{{ reviewCount }} 条</span>
                       </span>
                       <span v-else-if="company.demands.length" class="directory-review-chip is-pending">
                         <t-icon name="time" aria-hidden="true" /> 待补充

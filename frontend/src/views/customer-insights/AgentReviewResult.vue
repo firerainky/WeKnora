@@ -84,8 +84,8 @@ function open(citation: Citation) {
 </script>
 
 <template>
-  <article aria-label="技术初审结果">
-    <h2 v-if="!inHistory">{{ report.title || '初审结果' }}</h2>
+  <article aria-label="技术评估结果">
+    <h2 v-if="!inHistory">{{ report.title || '评估结果' }}</h2>
     <nav v-if="report.device_assessments.length" aria-label="设备综合评估">
       <button :aria-pressed="selected === -1" @click="selected = -1; expanded = ''">全部指标</button>
       <button v-for="(item, index) in report.device_assessments" :key="index" :aria-pressed="selected === index"
@@ -179,7 +179,7 @@ function open(citation: Citation) {
     </section>
     <section v-if="questions.length" class="follow-up" aria-label="后续核实建议">
       <h3>后续核实建议</h3>
-      <small>由系统根据本次初审生成，仅供后续补查、量测或打样参考。</small>
+      <small>由系统根据本次评估生成，仅供后续补查、量测或打样参考。</small>
       <ul><li v-for="(q, i) in questions" :key="i">{{ q.text }}</li></ul>
     </section>
   </article>

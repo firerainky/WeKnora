@@ -47,6 +47,6 @@ export function readTrendOptions(): TrendOptions {
   try {
     return parseTrendOptions(readFileSync(new URL('./customerTrendOptions.json', import.meta.url), 'utf8'))
   } catch (cause) {
-    throw new Error(`需求趋势候选值文件无效：${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+    throw new Error(`需求分析候选值文件无效：${cause instanceof Error ? cause.message : String(cause)}`, { cause })
   }
 }

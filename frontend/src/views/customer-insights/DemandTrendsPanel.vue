@@ -161,7 +161,7 @@ watch(filtered, () => {
   <section class="trends">
     <header class="line">
       <div>
-        <h2>需求趋势</h2>
+        <h2>需求分析</h2>
         <small v-if="snapshot">展会线索 {{ snapshot.leadRows }} 条　营业报告 {{ snapshot.reportRows }} 条</small>
         <button
           v-if="pending.length"
@@ -198,7 +198,7 @@ watch(filtered, () => {
           :disabled="starting || loading || state.job?.state === 'running'"
           @click="emit('start')"
         >
-          {{ snapshot ? '重新分析' : '生成趋势分析' }}
+          {{ snapshot ? '重新分析' : '开始分析' }}
         </button>
       </div>
     </header>
@@ -342,11 +342,11 @@ watch(filtered, () => {
           </summary>
           <router-link v-if="!preview && state.reviews?.[rows[0].demandId]" class="link"
             :to="{ name: 'customerInsightTechnicalReview', query: { review: state.reviews[rows[0].demandId] } }">
-            查看初审
+            查看评估
           </router-link>
           <router-link v-else-if="!preview && layer === 'technical' && rows[0].customerId && snapshot"
             class="link" :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: snapshot.id, demand: rows[0].demandId } }">
-            核对需求并初审
+            核对需求并发起评估
           </router-link>
           <article v-for="r in rows" :key="r.item.id">
             <b>{{ r.item.title }}</b> ·

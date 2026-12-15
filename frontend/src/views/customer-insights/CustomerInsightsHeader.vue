@@ -7,8 +7,8 @@ const route = useRoute()
 const platformName = '客户需求与技术能力智能协同平台'
 const pages = [
   { id: 'customers', label: '客户档案' },
-  { id: 'review', label: '技术初审' },
-  { id: 'trends', label: '需求趋势' },
+  { id: 'trends', label: '需求分析' },
+  { id: 'review', label: '技术评估' },
   { id: 'research-v2', label: '研发洞察' },
 ] as const
 

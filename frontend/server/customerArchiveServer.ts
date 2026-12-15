@@ -372,7 +372,7 @@ async function customerOverview(principal: Principal, customerKey: string, snaps
 async function refreshTrends(principal: Principal, job: ArchiveJob) {
   const key = publicationKey(principal.scope, 'trends')
   const { leadDocs, reportDocs, loadLists, files, records, leadCustomers, leadRows, reportRows } = await loadAnalysisRecords(principal)
-  const workers = Array.from({ length: 4 }, () => analysisModel(principal, '分析客户需求趋势'))
+  const workers = Array.from({ length: 4 }, () => analysisModel(principal, '客户需求分析'))
   const ask = workers[0]
   const skippedSources: TrendSource[] = []
   const demands = await analyzeTrends(records, ask, async () => { job.done++; await saveJob(key, job) }, async total => {
@@ -589,7 +589,7 @@ async function currentReviewInput(principal: Principal, snapshot: string, demand
   requireArchiveLibraries(principal.libraries)
   const publication = await trendPublication(principal)
   const input = trendReviewInput(publication.snapshot, snapshot, demand)
-  if (!input) throw new RequestError(409, '需求已更新或归属待核，请返回需求趋势重新选择。')
+  if (!input) throw new RequestError(409, '需求已更新或归属待核，请返回需求分析重新选择。')
   return input
 }
 
@@ -606,7 +606,7 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryS
     typeof input.company !== 'string' || input.company.length > 300 ||
     (input.process !== undefined && (input.kind === 'archive' || !['etching', 'deposition'].includes(input.process))) ||
     (input.kind === 'archive' ? typeof input.customerKey !== 'string' || !input.customerKey : input.customerKey !== undefined)) {
-    throw new RequestError(400, '技术初审需求格式无效')
+    throw new RequestError(400, '技术评估需求格式无效')
   }
   let archiveSource
   if (input.kind === 'archive') {
@@ -670,14 +670,14 @@ async function technicalReviewWorkbook(req: IncomingMessage, res: ServerResponse
     const { rows } = await pool.query(`SELECT input->>'kind' AS kind, workbook_source AS source, content
       FROM customer_technical_reviews r LEFT JOIN customer_technical_review_workbooks w
       ON w.scope=r.scope AND w.digest=r.workbook_source->>'digest' WHERE r.scope=$1 AND r.id=$2`, [scope, id])
-    if (!rows.length) throw new RequestError(404, '未找到初审记录')
+    if (!rows.length) throw new RequestError(404, '未找到评估记录')
     const record = rows[0] as { kind: string; source: ReviewWorkbookSource | null; content: Buffer | null }
     if (['archive', 'demand'].includes(record.kind)) requireArchiveLibraries(libraries)
     if (record.source && !libraries.some(library => library.id === record.source?.libraryId)) {
-      throw new RequestError(403, '当前账号无权查看本次初审使用的刻蚀原表')
+      throw new RequestError(403, '当前账号无权查看本次评估使用的刻蚀原表')
     }
     if (record.source && typeof requestedId === 'string' && record.source.knowledgeId !== requestedId) {
-      throw new RequestError(409, '本次初审已登记另一份刻蚀原表')
+      throw new RequestError(409, '本次评估已登记另一份刻蚀原表')
     }
     return record
   }
@@ -704,7 +704,7 @@ async function technicalReviewWorkbook(req: IncomingMessage, res: ServerResponse
     } finally { client.release() }
     record = await readVersion()
   }
-  if (!record.content) throw new RequestError(404, '此初审未保存当时的刻蚀原表版本')
+  if (!record.content) throw new RequestError(404, '本次评估未保存当时的刻蚀原表版本')
   res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store' })
   return res.end(record.content)
 }
@@ -714,18 +714,18 @@ const runningReviews = new Map<string, Promise<ReviewHistoryOutcome>>()
 async function saveAgentReview(principal: Principal, id: string): Promise<ReviewHistoryOutcome> {
   const { scope } = principal
   const { rows: [record] } = await pool.query('SELECT input,outcome FROM customer_technical_reviews WHERE scope=$1 AND id=$2', [scope, id])
-  if (!record) throw new RequestError(404, '未找到初审记录')
+  if (!record) throw new RequestError(404, '未找到评估记录')
   if (['archive', 'demand'].includes(record.input.kind)) requireArchiveLibraries(principal.libraries)
-  if (record.outcome) throw new RequestError(409, '初审已结束，请打开历史记录')
+  if (record.outcome) throw new RequestError(409, '评估已结束，请打开历史记录')
   let outcome: ReviewHistoryOutcome
   try {
     outcome = { status: 'completed', agent: await generateAgentReview(principal, record.input) }
   } catch (error) {
-    outcome = { status: 'failed', error: error instanceof RequestError ? error.message : '智能体未完成初审，请稍后重试。' }
+    outcome = { status: 'failed', error: error instanceof RequestError ? error.message : '智能体未完成评估，请稍后重试。' }
   }
   const { rowCount } = await pool.query('UPDATE customer_technical_reviews SET outcome=$3 WHERE scope=$1 AND id=$2 AND outcome IS NULL',
     [scope, id, outcome])
-  if (!rowCount) throw new RequestError(409, '初审已更新，请打开历史记录')
+  if (!rowCount) throw new RequestError(409, '评估已更新，请打开历史记录')
   return outcome
 }
 
@@ -738,7 +738,7 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
     const canReadArchive = [sourceNames.leads, sourceNames.reports].every(name =>
       principal.libraries.filter(library => library.name === name).length === 1)
     if (customer && !canReadArchive) requireArchiveLibraries(principal.libraries)
-    if (before && !reviewID.test(before)) throw new RequestError(400, '初审列表分页参数无效')
+    if (before && !reviewID.test(before)) throw new RequestError(400, '评估列表分页参数无效')
     const { rows } = await pool.query(`SELECT ${reviewSummaryColumns} FROM customer_technical_reviews
       WHERE scope=$1 AND ($2::text IS NULL OR input->>'customerKey'=$2)
       AND ($4::boolean OR input->>'kind' NOT IN ('archive','demand'))
@@ -751,14 +751,14 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
       CASE WHEN input ? 'customerId' THEN input->>'demandId' END AS "linkedDemand", input->>'snapshotId' AS "linkedSnapshot",
       archive_source AS "archiveSource", workbook_source IS NOT NULL AS "workbookSaved", outcome
       FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
-    if (!rows.length) return json(res, 404, '未找到初审记录')
+    if (!rows.length) return json(res, 404, '未找到评估记录')
     const record = rows[0]
     if (['archive', 'demand'].includes(record.kind)) requireArchiveLibraries(principal.libraries)
     if (record.outcome?.agent) {
       try {
         await checkAgentSources(principal, record.outcome.agent)
       } catch {
-        return json(res, 200, { ...record, outcome: { status: 'failed', error: '引用已变化或暂时无法访问，已隐藏初审内容。' } })
+        return json(res, 200, { ...record, outcome: { status: 'failed', error: '引用已变化或暂时无法访问，已隐藏评估内容。' } })
       }
       return json(res, 200, record)
     }
@@ -766,10 +766,10 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
   }
   if (id && req.method === 'POST') {
     const outcome: ReviewHistoryOutcome = await readBody(req)
-    if (!validReviewOutcome(outcome)) throw new RequestError(400, '技术初审结果格式无效')
+    if (!validReviewOutcome(outcome)) throw new RequestError(400, '技术评估结果格式无效')
     const { rowCount } = await pool.query(`UPDATE customer_technical_reviews SET outcome=COALESCE(outcome, $3::jsonb)
       WHERE scope=$1 AND id=$2`, [scope, id, outcome])
-    return rowCount ? json(res, 200, null) : json(res, 404, '未找到初审记录')
+    return rowCount ? json(res, 200, null) : json(res, 404, '未找到评估记录')
   }
   return json(res, 405, '不支持此操作')
 }
@@ -959,7 +959,7 @@ async function readReviewHistoricalMeasurements(principal: Principal, id: string
     kind: string; demand: string; process: ProcessKind | null; plan: ProcessDemandPlan | null
   }>(`SELECT input->>'kind' AS kind, input->>'demand' AS demand, input->>'process' AS process, process_plan AS plan
     FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
-  if (!review) throw new RequestError(404, '未找到初审记录')
+  if (!review) throw new RequestError(404, '未找到评估记录')
   if (['archive', 'demand'].includes(review.kind)) requireArchiveLibraries(principal.libraries)
   const { rows } = await pool.query<LoadedComparison & { segment: number }>(`SELECT segment,
     library_id AS "libraryId", knowledge_id AS "knowledgeId", result
@@ -972,7 +972,7 @@ async function readReviewHistoricalMeasurements(principal: Principal, id: string
       : await planProcessDemand(principal, review.demand, selected, true)
     const { rows: [saved] } = await pool.query(`UPDATE customer_technical_reviews SET process_plan=COALESCE(process_plan,$3::jsonb)
       WHERE scope=$1 AND id=$2 RETURNING process_plan`, [scope, id, proposed])
-    if (!saved) throw new RequestError(404, '未找到初审记录')
+    if (!saved) throw new RequestError(404, '未找到评估记录')
     plan = saved.process_plan as ProcessDemandPlan
   }
   const { groups, ambiguous, method } = plan
@@ -999,7 +999,7 @@ async function readReviewHistoricalMeasurements(principal: Principal, id: string
       return { process, libraryId, knowledgeId, result: await recheckEtchingFollowUp(principal, comparison) }
     } catch (error) {
       const message = error instanceof RequestError ? error.message : '暂时无法读取历史实测，请重试。'
-      if (!(error instanceof RequestError)) console.error('读取初审历史实测失败', error)
+      if (!(error instanceof RequestError)) console.error('读取评估历史实测失败', error)
       return { process, error: message }
     }
   }))
