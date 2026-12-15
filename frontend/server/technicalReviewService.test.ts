@@ -1,9 +1,21 @@
+import { prioritize } from './reviewEvidence'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Ajv2020 from 'ajv/dist/2020.js'
 import schema from '../../docs/poc/technical-review/schema.json' with { type: 'json' }
 import { checkAgentSources, generateAgentReview, reading, mentions } from './technicalReviewService'
 import { compare, numericalNote, supportedQuestion } from '../src/views/customer-insights/reviewComparison'
+
+test('prioritizes native measurements, including those near the end of long passages', () => {
+  const record = 'InP etching E.R.=1240 nm/min'
+  const content = 'irrelevant line\n'.repeat(250) + record
+  const refs = prioritize([{ id: 'a', content: 'InP optical devices' }, { id: 'b', content },
+    { id: 'c', content }], { material: 'InP', process: '刻蚀', metrics: [], conditions: [] })
+  assert.deepEqual(refs.map(r => r.id), ['b','a'])
+  assert.ok(refs[0].content.includes(record))
+  assert.ok(content.includes(refs[0].content))
+  assert.ok(refs[0].content.length <= 2200)
+})
 
 test('incidental materials cannot support measurements', () => {
   const text = 'SiO₂ DummyとSiC Trayの区別 E.R.=1600 nm/min Sel.=27'
@@ -42,6 +54,7 @@ test('platform provisions flat specialists, routes per group, retries only the f
   const searched = new Set<string>()
   const agents: any[] = []
   let calls = 0
+  let emptyFilm = false
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
     const path = url.pathname.slice('/api/v1'.length)
     const body = JSON.parse(String(init.body || '{}'))
@@ -67,10 +80,10 @@ test('platform provisions flat specialists, routes per group, retries only the f
         'ULVAC 工艺需求解析专家': { decision: 'ready', subject: 'InP', goal: '速率≥2 μm/min', groups },
         'ULVAC 技术资料检索专家': { queries: [data.group?.material] },
         'ULVAC 刻蚀工艺专家': { rows: [row, { ...row, source: 'E3', quote: chunks[2].content, raw: '10 nm/min' }] },
-        'ULVAC 成膜工艺专家': { rows: [{ grade: 'C', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
-        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', grade: 'A' }, { id: 'F2', grade: 'C' }], questions: ['核对温度'] },
+        'ULVAC 成膜工艺专家': { rows: emptyFilm ? [] : [{ grade: 'C', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
+        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', grade: 'A' }, { id: 'F2', grade: 'C', reason: '相关论文' }], questions: ['核对温度'] },
       }
-      const final_content = body.agent_id === 'ULVAC 刻蚀工艺专家' && !calls++ ? '{' : JSON.stringify(responses[body.agent_id])
+      const final_content = body.agent_id === 'ULVAC 刻蚀工艺专家' && calls++ ? '{"rows":[]}' : JSON.stringify(responses[body.agent_id])
       return new Response('data: ' + JSON.stringify({ response_type: 'complete', data: { final_content } }) + '\n\n')
     }
     if (path.startsWith('/chunks/by-id/')) return ok(chunks.find(c => path.endsWith(c.id)))
@@ -89,6 +102,12 @@ test('platform provisions flat specialists, routes per group, retries only the f
   assert.equal(result.background?.length, 1)
   const validate = new Ajv2020({ strict: false }).compile(schema)
   assert.ok(validate(result.report), JSON.stringify(validate.errors))
+  emptyFilm = true
+  calls = 0
+  const recovered = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.equal(recovered.stages?.filter(s => s.name === '成膜工艺专家').length, 2)
+  assert.equal(recovered.background?.[0].citation.quote, chunks[1].content)
+  assert.equal(recovered.report.metrics[1].comparisons.length, 0)
   chunks[1].content = 'changed'
   await assert.rejects(checkAgentSources(principal, result))
 })

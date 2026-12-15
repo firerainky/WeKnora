@@ -128,12 +128,12 @@ function open(citation: Citation) {
     </table>
     <section v-if="!device && result.background?.length" class="sources">
       <h3>相关资料 · 不计入实测</h3>
+      <small>以下为资料摘要，点击编号查看原文。</small>
       <p v-for="(item, index) in result.background" :key="index">
         <strong>{{ item.grade === 'C' ? '技术背景' : '研发线索' }}</strong>　{{ item.reason }}
         <button class="index" @click="open(item.citation)">[{{ numberOf(item.citation) }}]</button>
       </p>
     </section>
-    <p v-for="(q, i) in questions" :key="i"><strong>待确认</strong>　{{ q.text }}</p>
     <section v-if="sources.length" class="sources" aria-label="原文索引">
       <h3>原文索引</h3>
       <div v-for="source in sources" :key="source.id">
@@ -144,6 +144,11 @@ function open(citation: Citation) {
           <p v-for="quote in source.quotes" :key="quote">{{ quote }}</p>
         </details>
       </div>
+    </section>
+    <section v-if="questions.length" class="follow-up" aria-label="后续核实建议">
+      <h3>后续核实建议</h3>
+      <small>由系统根据本次初审生成，仅供后续补查、量测或打样参考。</small>
+      <ul><li v-for="(q, i) in questions" :key="i">{{ q.text }}</li></ul>
     </section>
   </article>
 </template>
@@ -161,7 +166,10 @@ td, th { padding: 12px 6px; text-align: left; border-bottom: 1px solid var(--bor
 .index { font-weight: 600; padding: 2px 4px; text-decoration: underline; }
 .reading + .reading { margin-top: 8px; }
 .sources { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
-.sources h3 { font-size: 15px; margin: 0 0 8px; }
+.follow-up { margin-top: 22px; padding: 14px 16px; border-left: 3px solid var(--teal); background: var(--td-bg-color-secondarycontainer); border-radius: 4px; line-height: 1.65; }
+.follow-up ul { margin: 8px 0 0; padding-left: 20px; }
+.follow-up li + li { margin-top: 6px; }
+.follow-up h3, .sources h3 { font-size: 15px; margin: 0 0 8px; }
 .sources details { margin: 4px 0 10px; font-size: 13px; }
 .sources summary { cursor: pointer; color: var(--muted); }
 .sources p { white-space: pre-wrap; }

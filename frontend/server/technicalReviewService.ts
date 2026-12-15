@@ -1,3 +1,4 @@
+import { prioritize } from './reviewEvidence'
 import { isOriginalEvidence, splitSearchHit } from './technicalReviewAgent'
 import { parseIntake, specialists, type Group, type ReviewRequest } from './reviewSpecialists'
 import { compare, reviewConclusion, supportedQuestion } from '../src/views/customer-insights/reviewComparison'
@@ -37,7 +38,7 @@ async function reviewPassages(principal: Principal, hits: KnowledgeReferenceLike
 }
 
 type Run = Awaited<ReturnType<typeof specialists>>
-type Finding = { id: string; metric: string; grade: 'A'|'B'|'C'|'D'; raw: string; reason: string
+type Finding = { unassessed?: boolean; id: string; metric: string; grade: 'A'|'B'|'C'|'D'; raw: string; reason: string
   citation: Citation; model: string | null; ref: KnowledgeReferenceLike; group: Group }
 type Metric = AgentReview['metrics'][number]
 
@@ -102,7 +103,7 @@ async function retrieve(principal: Principal, run: Run, ids: string[], group: Gr
   }))
   const native = distinct(await reviewPassages(principal, distinct([...hits, ...extra.flat()])))
   // Limit the specialist's context to sources actually naming the workpiece.
-  return native.filter(r => !group.material || score(r)).slice(0, 36)
+  return prioritize(native.filter(r => !group.material || score(r)), group)
 }
 
 // Restore whitespace from the native chunk without accepting rewritten numbers or punctuation.
@@ -118,10 +119,13 @@ function original(text: string, quote: string) {
 
 async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, notices: Set<string>) {
   const passages = refs.map((ref, i) => ({ source: 'E' + (i+1), title: ref.knowledge_title, content: ref.content!.slice(0, 2200) }))
+  // Preserve individually validated rows if another row needs a correction.
+  const findings: Finding[] = []
   return run(group.process, { group, passages }, (value, last) => {
     if (!Array.isArray(value.rows)) throw Error('缺少rows')
-    const findings: Finding[] = []
+    let invalid = false
     for (const row of value.rows) {
+      if (!row || row.grade === 'X') continue
       const index = passages.findIndex(p => p.source === row?.source)
       const ref = refs[index]
       const quote = ref && original(ref.content!, row.quote)
@@ -129,19 +133,24 @@ async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, no
       const raw = measured && quote ? original(quote, row.raw) : ''
       if (!quote || !['A','B','C','D'].includes(row.grade) || typeof row.reason !== 'string' ||
           (measured && (!raw || !group.metrics.some(m => m.id === row.metric)))) {
-        if (!last) throw Error('部分证据不符。逐字摘录连续quote，raw须包含于quote，核对source和metric编号。')
-        notices.add('有候选资料未通过原文校验，已排除。')
+        invalid = true
         continue
       }
       if (measured && (!mentions(ref.content!, group.material) || !/\d/.test(raw))) {
         notices.add('已排除缺少目标材料或数值的实测候选。')
         continue
       }
-      if (!measured && findings.some(f => f.ref.id === ref.id && f.citation.quote === quote)) continue
+      if (findings.some(f => f.ref.id === ref.id && (measured
+        ? f.metric === row.metric && f.raw === raw : !f.raw))) continue
       const model = typeof row.model === 'string' && row.model && ref.content!.includes(row.model) ? row.model : null
       const citation: Citation = { chunk_id: ref.id!, quote, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
       findings.push({ id: '', metric: row.metric, grade: row.grade, reason: row.reason, raw, model, citation, ref, group })
     }
+    if (!findings.length && passages.length && !last) {
+      throw Error('重新检查材料与工艺相关的正文。没有实测时，形貌描述、工艺对比、会议课题仍可作为C/D引用，请摘录原文短句。确实无关才返回空数组。')
+    }
+    if (invalid && !last) throw Error('请逐字摘录短句，禁止省略、拼接，核对source和metric编号，raw须包含于quote。')
+    if (invalid) notices.add('有候选资料未通过原文校验，已排除。')
     return findings
   })
 }
@@ -205,10 +214,19 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
   const findings: Finding[] = []
   for (const group of groups) {
     const refs = await retrieve(principal, run, ids, group, notices)
-    findings.push(...await assess(group, refs, run, notices))
+    const rows = await assess(group, refs, run, notices)
+    findings.push(...rows)
+    // Give the reviewer a bounded, independent look at omitted literature.
+    // Only explicit C/D decisions can retain a native excerpt, never a reading.
+    if (!rows.length) {
+      for (const ref of refs.slice(0, 3)) {
+        const citation: Citation = { chunk_id: ref.id!, quote: ref.content!, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
+        findings.push({ id: '', metric: '', raw: '', grade: 'C', model: null, citation, ref, group, reason: '', unassessed: true })
+      }
+    }
   }
   findings.forEach((f,i) => { f.id = 'F' + (i+1) })
-  const candidates = findings.map(({ ref, group, ...f }) => ({ ...f, material: group.material, process: group.process, context: ref.content?.slice(0, 1400) }))
+  const candidates = findings.map(({ ref, group, ...f }) => ({ ...f, material: group.material, process: group.process, context: ref.content }))
   const { accepted, questions } = await run('audit', { demand: input.demand, groups, candidates }, (value, last) => {
     if (!Array.isArray(value.decisions) || !Array.isArray(value.questions)) throw Error('缺少复核结果')
     const accepted: Finding[] = []
@@ -221,6 +239,7 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
         continue
       }
       if (decision.grade === 'X') continue
+      if (f.unassessed && (!['C','D'].includes(decision.grade) || typeof decision.reason !== 'string' || !decision.reason.trim())) continue
       const grade = order.indexOf(decision.grade) > order.indexOf(f.grade) ? decision.grade : f.grade
       accepted.push({ ...f, grade, reason: typeof decision.reason === 'string' && decision.reason.trim() ? decision.reason : f.reason })
     }
