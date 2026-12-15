@@ -43,6 +43,9 @@ export type AgentReview = {
 }
 
 export type AgentResult = {
+  stages?: { name: string; sessionId: string; messageId: string; attempt: number }[]
+  background?: { grade: 'C' | 'D'; reason: string; citation: Citation }[]
+  notices?: string[]
   report: AgentReview
   references: KnowledgeReferenceLike[]
   sessionId: string

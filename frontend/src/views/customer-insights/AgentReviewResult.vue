@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { numericalNote, reviewConclusion } from './reviewComparison'
+import { numericalNote, reviewConclusion, supportedQuestion } from './reviewComparison'
 import { computed, ref } from 'vue'
 import { resolveReferenceSource, type ReferenceSourceTarget } from '@/utils/referenceSources'
 import { deviceLabels, metricLabels, type AgentResult, type Citation } from './agentReview'
@@ -11,8 +11,12 @@ const selected = ref(-1)
 const expanded = ref('')
 const device = computed(() => report.value.device_assessments[selected.value])
 const scopes = computed(() => new Map(report.value.scopes.map(item => [item.id, item])))
-const questions = computed(() => report.value.questions.filter(q => !device.value || !q.metric_ids.length ||
-  q.metric_ids.some(id => device.value?.metric_results.some(r => r.metric_id === id))))
+const questions = computed(() => {
+  const demand = report.value.scopes.map(s => s.quote).join('\n')
+  return report.value.questions.filter(q =>
+    (!props.result.stages || supportedQuestion(q.text, demand)) &&
+    (!device.value || !q.metric_ids.length || q.metric_ids.some(id => device.value?.metric_results.some(r => r.metric_id === id))))
+})
 function label(id: string) {
   const scope = scopes.value.get(id)
   return report.value.scopes.length > 1 && scope ? [scope.material, scope.process].filter(Boolean).join(' ') : ''
@@ -40,6 +44,7 @@ const headline = computed(() => reviewConclusion(rows.value) ||
 const sources = computed(() => {
   const comparisons = rows.value.flatMap(m => m.comparisons)
   const citations = [...comparisons.flatMap(c => c.citations), ...comparisons.flatMap(c => c.sample?.citations ?? [])]
+  if (!device.value) citations.push(...(props.result.background ?? []).map(b => b.citation))
   return [...new Set(citations.map(c => c.chunk_id))].map((id, index) => {
     const ref = references.value.get(id)
     const matches = citations.filter(c => c.chunk_id === id)
@@ -69,6 +74,8 @@ function open(citation: Citation) {
         · {{ deviceLabels[item.assessment] }} · {{ item.metric_results.filter(r => r.status === 'met').length }}/{{ item.metric_results.length }} 项已证实满足
       </button>
     </nav>
+    <small v-if="result.stages?.length">{{ result.stages.map(s => s.name + (s.attempt > 1 ? '（重试）' : '')).join(' → ') }}</small>
+    <p v-for="notice in result.notices" :key="notice">{{ notice }}</p>
     <p class="conclusion">{{ headline }}</p>
     <table v-if="rows.length">
       <thead><tr><th>指标</th><th>要求</th><th>资料值与出处</th><th>判断</th></tr></thead>
@@ -82,7 +89,10 @@ function open(citation: Citation) {
                 <small v-if="row.original_term !== row.name && row.original_term !== row.quote">{{ row.original_term }}</small>
               </button>
             </th>
-            <td data-label="要求">{{ ratio(row.basis, row.target?.raw || row.quote) }}{{ row.target?.raw || row.quote }}</td>
+            <td data-label="要求">
+              {{ ratio(row.basis, row.target?.raw || row.quote) }}{{ row.target?.raw || row.quote }}
+              <small v-if="row.target && row.quote.includes(row.target.raw)" class="note">{{ row.quote.split(row.target.raw).at(-1)?.replace(/^[，,]/, '') }}</small>
+            </td>
             <td data-label="资料值与出处">
               <div v-for="c in row.comparisons" :key="c.id" class="reading">
                 <small v-if="!device">{{ c.sample?.model }}</small> {{ ratio(c.basis, c.observed?.raw) }}{{ c.observed?.raw || '未量化' }}
@@ -97,11 +107,15 @@ function open(citation: Citation) {
           </tr>
           <tr v-if="expanded === row.id" class="evidence">
             <td colspan="4">
+              <div>需求原文　{{ row.quote }}</div>
               <div v-if="!device">{{ row.reason }}</div>
               <div v-else-if="!row.comparisons.length">该型号缺少此项对照资料。</div>
               <div v-for="c in row.comparisons" :key="c.id">
                 <strong>{{ [c.sample?.model, c.sample?.material, c.sample?.process, ...(c.sample?.conditions ?? [])].filter(Boolean).join(' · ') }}</strong>
-                {{ c.reason }}
+                <template v-if="c.observed?.raw.includes('±') && c.comparability === 'partial' && numericalNote(row.target, c)">
+                  {{ numericalNote(row.target, c) }}。统计口径待确认，不能直接判断验收结果。
+                </template>
+                <template v-else>{{ c.reason }}</template>
                 <div v-for="(citation, i) in [...c.citations, ...(c.sample?.citations ?? [])]" :key="i">
                   <button @click="open(citation)">[{{ numberOf(citation) }}] {{ citation.kind === 'image' ? '查看原图' : '查看原文' }}</button>
                   {{ citation.quote }}
@@ -112,6 +126,13 @@ function open(citation: Citation) {
         </template>
       </tbody>
     </table>
+    <section v-if="!device && result.background?.length" class="sources">
+      <h3>相关资料 · 不计入实测</h3>
+      <p v-for="(item, index) in result.background" :key="index">
+        <strong>{{ item.grade === 'C' ? '技术背景' : '研发线索' }}</strong>　{{ item.reason }}
+        <button class="index" @click="open(item.citation)">[{{ numberOf(item.citation) }}]</button>
+      </p>
+    </section>
     <p v-for="(q, i) in questions" :key="i"><strong>待确认</strong>　{{ q.text }}</p>
     <section v-if="sources.length" class="sources" aria-label="原文索引">
       <h3>原文索引</h3>

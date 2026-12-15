@@ -55,10 +55,12 @@ export function numericalNote(target: ReviewValue | null, c: Reading) {
   if (!target || !actual || c.evidence_type !== 'measurement' || c.comparability === 'incompatible') return ''
   const t = bounds(target)
   if (!t) return ''
-  if (actual.kind === 'plus_minus' && actual.center == null && actual.unit === '%' &&
-    t.dimension === '%' && t.lo === -Infinity && t.hi >= 0 &&
-    /^±\s*\d+(?:\.\d+)?\s*%$/.test(actual.raw) && Number(actual.raw.slice(1, -1)) === actual.delta) {
-    return actual.delta > t.hi ? '若统计口径一致，超出上限 ' + fmt(actual.delta - t.hi) + ' 个百分点' : '需核对 ± 值与单边限值的统计口径'
+  const spread = actual.raw.match(/^(?:WIW\s*[:：=]?\s*)?±\s*(\d+(?:\.\d+)?)\s*%$/i)
+  if (spread && t.dimension === '%' && t.lo === -Infinity && t.hi >= 0 &&
+      (actual.kind === 'unparsed' || (actual.kind === 'plus_minus' && actual.center == null &&
+        actual.unit === '%' && actual.delta === Number(spread[1])))) {
+    const delta = Number(spread[1])
+    return delta > t.hi ? '若统计口径一致，超出上限 ' + fmt(delta - t.hi) + ' 个百分点' : '需核对 ± 值与单边限值的统计口径'
   }
   const o = bounds(actual)
   if (!o || t.dimension !== o.dimension || c.numeric_relation === 'undetermined' || c.numeric_relation === 'not_applicable') return ''
@@ -90,4 +92,13 @@ export function reviewConclusion(rows: Metric[]) {
     missing.length && names(missing) + '暂无直接对照资料。',
     clarify.length && '请确认' + names(clarify) + '的具体要求。',
   ].filter(Boolean).join('')
+}
+
+// A follow-up may refer to customer limits but must not introduce a new
+// acceptance threshold or infer a ratio with the numerator reversed.
+export function supportedQuestion(text: string, demand: string) {
+  const limits = (s: string) => s.normalize('NFKC').replace(/\s/g, '')
+    .match(/[<>≥≤]=?\d+(?:\.\d+)?[%°a-zA-Zμ/]*|\d+(?:\.\d+)?:\d+(?:\.\d+)?/g) ?? []
+  const allowed = new Set(limits(demand))
+  return limits(text).every(limit => allowed.has(limit))
 }

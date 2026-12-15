@@ -1,51 +1,16 @@
-import { isOriginalEvidence, reviewAgentName, reviewPrompt, reviewContract, reviewInstructions, parseAgentReview, splitSearchHit } from './technicalReviewAgent'
-import type { AgentResult } from '../src/views/customer-insights/agentReview'
-import { upstream, upstreamJSON, selectLibrary, readAnswer, RequestError, type Principal } from './insightsClient'
+import { isOriginalEvidence, splitSearchHit } from './technicalReviewAgent'
+import { parseIntake, specialists, type Group, type ReviewRequest } from './reviewSpecialists'
+import { compare, reviewConclusion, supportedQuestion } from '../src/views/customer-insights/reviewComparison'
+import type { AgentReview, AgentResult, ReviewValue, Citation } from '../src/views/customer-insights/agentReview'
+import { upstreamJSON, selectLibrary, RequestError, type Principal } from './insightsClient'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
-import type { ProcessKind } from '../src/views/customer-insights/processComparison'
 import { sourceNames } from '../src/views/customer-insights/customerArchive'
 import { depositionJournalLibrary } from './depositionEvidence'
-
-export type ReviewRequest = { title: string; demand: string; process?: ProcessKind }
-
-const provisioning = new Map<string, Promise<string>>()
-
-async function ensureReviewAgent({ headers }: Principal, ids: string[]): Promise<string> {
-  const { data } = await upstreamJSON('/agents?creator=mine', headers)
-  const agents = data.filter(item => item.name === reviewAgentName && !item.is_builtin)
-  let agent = agents[0]
-  if (!agent) {
-    const { data: models } = await upstreamJSON('/models', headers)
-    const active = models.filter(m => m.id && m.type === 'KnowledgeQA' && m.status === 'active')
-    const model = active.find(m => m.is_default) ?? active[0]
-    const rerankers = models.filter(m => m.id && m.type === 'Rerank' && m.status === 'active')
-    const reranker = rerankers.find(m => m.is_default) ?? rerankers[0]
-    if (!reranker) throw new RequestError(409, '请先配置可用的 WeKnora 重排序模型')
-    if (!model) throw new RequestError(409, '请先配置可用的 WeKnora 问答模型')
-    agent = (await upstreamJSON('/agents', headers, {
-      name: reviewAgentName, config: {
-        agent_mode: 'smart-reasoning', agent_type: 'custom', model_id: model.id, rerank_model_id: reranker.id, system_prompt: reviewPrompt,
-        max_iterations: 2, max_completion_tokens: 16384, temperature: 0.1, allowed_tools: ['search_knowledge', 'read_document'],
-        knowledge_bases: ids, kb_selection_mode: 'selected', retrieve_kb_only_when_mentioned: false,
-        multi_turn_enabled: false, memory_enabled: false, web_search_enabled: false,
-        skills_selection_mode: 'none', mcp_selection_mode: 'none',
-      },
-    })).data
-  }
-  const cfg = agent?.config
-  if (agents.length > 1 || !agent?.id || cfg?.agent_mode !== 'smart-reasoning' || !cfg.system_prompt || !cfg.rerank_model_id ||
-    cfg.kb_selection_mode !== 'selected' || cfg.knowledge_bases?.length !== ids.length ||
-    !ids.every(id => cfg.knowledge_bases.includes(id)) || cfg.web_search_enabled || cfg.memory_enabled ||
-    cfg.web_fetch_enabled || cfg.skills_selection_mode !== 'none' || cfg.mcp_selection_mode !== 'none' ||
-    !cfg.allowed_tools?.length || cfg.allowed_tools.some(tool => !['search_knowledge','read_document'].includes(tool))) {
-    throw new RequestError(409, '请核对「ULVAC 技术初审专家」的唯一性、提示词、三个知识库和工具配置')
-  }
-  return agent.id
-}
 
 export async function checkAgentSources(principal: Principal, result: AgentResult) {
   const { report, references } = result
   const citations = [...report.cases, ...report.metrics.flatMap(m => m.comparisons)].flatMap(item => item.citations)
+  citations.push(...(result.background ?? []).map(b => b.citation))
   await Promise.all(references.map(async ref => {
     if (!ref.id || !principal.libraries.some(lib => lib.id === ref.knowledge_base_id)) throw new Error()
     const { data } = await upstreamJSON('/chunks/by-id/' + encodeURIComponent(ref.id), principal.headers)
@@ -71,68 +36,203 @@ async function reviewPassages(principal: Principal, hits: KnowledgeReferenceLike
   return [...groups.flatMap(items => items.slice(0, 1)), ...groups.flatMap(items => items.slice(1))]
 }
 
-export async function generateAgentReview(principal: Principal, input: ReviewRequest): Promise<AgentResult> {
-  const { scope, headers } = principal
-  const ids = [sourceNames.capabilities, depositionJournalLibrary, sourceNames.meetings]
-    .map(name => selectLibrary(principal.libraries, name))
-  const pending = provisioning.get(scope) ?? ensureReviewAgent(principal, ids).finally(() => provisioning.delete(scope))
-  provisioning.set(scope, pending)
-  const agent_id = await pending
-  const refs = new Map<string, KnowledgeReferenceLike>()
-  function collect(items: (KnowledgeReferenceLike & { chunk_id?: string })[]) {
-    if (!Array.isArray(items)) return
-    for (const item of items) {
-      const id = item.chunk_id || item.id
-      if (!isOriginalEvidence(item) || !id || !item.knowledge_id || !ids.includes(item.knowledge_base_id || '') || (!item.content && !item.chunk_type?.startsWith('image_')) || refs.has(id)) continue
-      refs.set(id, { id, knowledge_id: item.knowledge_id, knowledge_base_id: item.knowledge_base_id,
-        knowledge_filename: item.knowledge_filename, knowledge_title: item.knowledge_title, chunk_type: item.chunk_type, chunk_index: item.chunk_index,
-        source_locators: item.source_locators, source_chunk_id: item.source_chunk_id, content: item.content })
-    }
-  }
-  const groups = await Promise.all(ids.map(async id => (await upstreamJSON('/knowledge-search', headers, {
-    query: input.demand.slice(0, 440), knowledge_base_ids: [id], match_count: 4,
-  })).data))
-  groups.forEach(collect)
-  const nativeHits = await reviewPassages(principal, [...refs.values()])
-  refs.clear()
-  collect(nativeHits)
-  let correction = ''
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const passages = Array.from(refs.values()).slice(0, 24).map(ref => ({
-      chunk_id: ref.id, library: principal.libraries.find(lib => lib.id === ref.knowledge_base_id)?.name,
-      title: ref.knowledge_title, content: ref.content?.slice(0, 1400),
-    }))
-    const query = JSON.stringify({
-      demand: input.demand, process: input.process, contract: reviewContract, passages, correction, instructions: reviewInstructions,
-    })
-    const sessionId = (await upstreamJSON('/sessions', headers, { title: '技术初审 · ' + input.title.slice(0, 50) })).data?.id
-    if (!sessionId) throw new RequestError(502, '创建初审会话失败')
-    const response = await upstream('/agent-chat/' + encodeURIComponent(sessionId), headers, {
-      query, agent_id, agent_enabled: true, knowledge_base_ids: ids, web_search_enabled: false, disable_title: true,
-    }, 180_000)
-    let messageId = ''
-    let output: string
+type Run = Awaited<ReturnType<typeof specialists>>
+type Finding = { id: string; metric: string; grade: 'A'|'B'|'C'|'D'; raw: string; reason: string
+  citation: Citation; model: string | null; ref: KnowledgeReferenceLike; group: Group }
+type Metric = AgentReview['metrics'][number]
+
+export function reading(raw: string): ReviewValue {
+  const text = raw.normalize('NFKC').replace(/\s/g, '').replace('>=','≥').replace('<=','≤')
+  const match = text.match(/^([≥≤><=]?)(\d+(?:\.\d+)?)?°?([±~〜至–-]\d+(?:\.\d+)?)?([a-zA-ZμÅ°%/]+)?$/)
+  if (!match || (!match[2] && !match[3]) || (match[1] && match[3])) return { kind: 'unparsed', raw }
+  const [, sign, first, second] = match
+  const unit = match[4] || (text.endsWith('°') ? '°' : '1')
+  if (unit.length > 8) return { kind: 'unparsed', raw }
+  if (second?.startsWith('±')) return { kind: 'plus_minus', raw, unit, center: first ? +first : null, delta: +second.slice(1) }
+  if (second && first) return { kind: 'range', raw, low: +first, high: +second.slice(1), unit, low_inclusive: true, high_inclusive: true }
+  if (!first) return { kind: 'unparsed', raw }
+  const op = ({ '≥':'gte','≤':'lte','>':'gt','<':'lt' } as const)[sign] ?? 'eq'
+  return { kind: 'number', raw, unit, value: +first, op }
+}
+
+export function mentions(text: string, material: string) {
+  const token = material.normalize('NFKC').trim()
+  if (!token) return false
+  // Exclude incidental mentions before ranking, even if both models would agree.
+  const normalized = text.normalize('NFKC').replace(/(\b[A-Za-z][a-zA-Z0-9]*|[\u4e00-\u9fff]+)\s*(?:作为|用作|制成的)?\s*(?:tray\b|dummy\b|carrier\b|(?:hard\s*)?mask\b|载盘|托盘|陪片|假片|硬?掩膜|硬?掩模)/gi, ' ')
+  if (!/^[A-Za-z0-9]+$/.test(token)) return normalized.includes(token)
+  return new RegExp('(?<![a-zA-Z0-9])' + token + '(?![a-zA-Z0-9])', 'i').test(normalized)
+}
+
+async function retrieve(principal: Principal, run: Run, ids: string[], group: Group, notices: Set<string>) {
+  const queries = await run('search', { group }, value => {
+    if (!Array.isArray(value.queries) || !value.queries.length || value.queries.some(q => typeof q !== 'string' || !q.trim())) throw Error('缺少检索词')
+    return value.queries.slice(0, 2) as string[]
+  })
+  const base = [group.material, group.process, ...group.metrics.map(m => m.name)].join(' ').normalize('NFKC')
+  const batches = await Promise.all([...new Set([base, ...queries])].flatMap(query => ids.map(async id => {
     try {
-      output = await readAnswer(response, event => {
-        messageId = event.assistant_message_id || messageId
-        if (event.finish_reason === 'incomplete') throw new RequestError(502, '智能体回答中断，请重试')
-        collect(event.knowledge_references)
-        collect(event.data?.references)
-        collect(event.data?.results)
+      const { data } = await upstreamJSON('/knowledge-search', principal.headers, {
+        query: query.slice(0, 440), knowledge_base_ids: [id], match_count: 6,
       })
-    } catch (error) {
-      if (attempt > 0) throw error
-      correction = '上次回答中断。请精简引文并返回完整 JSON。'
-      continue
+      return (data ?? []) as KnowledgeReferenceLike[]
+    } catch (e) {
+      if (e instanceof RequestError && e.status < 500) throw e
+      notices.add('部分检索请求失败，缺少对照的指标需补查。')
+      return null
     }
+  })))
+  if (batches.every(b => !b)) throw new RequestError(502, '技术资料检索失败')
+  const distinct = (items: KnowledgeReferenceLike[]) => [...new Map(items.filter(r => r.id && r.content &&
+    r.knowledge_id && ids.includes(r.knowledge_base_id || '') && isOriginalEvidence(r)).map(r => [r.id, r])).values()]
+  const hits = distinct(batches.flatMap(b => b ?? []).map(r => ({ ...r, id: (r as { chunk_id?: string }).chunk_id || r.id })))
+  const score = (r: KnowledgeReferenceLike) => Number(mentions(r.content!, group.material))
+  const supplement = group.material ? ids : []
+  const extra = await Promise.all(supplement.map(async id => {
     try {
-      const result = { ...parseAgentReview(output, input.demand, [...refs.values()]), sessionId, messageId }
-      await checkAgentSources(principal, result)
-      return result
-    } catch (error) {
-      correction = '请重新生成完整 JSON。上次校验失败，' +
-        (error instanceof SyntaxError ? 'JSON 语法错误' : (error as Error).message || '原文已失效')
+      const { data } = await upstreamJSON('/knowledge-bases/' + encodeURIComponent(id) + '/hybrid-search', principal.headers, {
+        query_text: group.material.normalize('NFKC'), match_count: 30, skip_context_enrichment: true,
+      })
+      return (data ?? []).filter((r: KnowledgeReferenceLike) => r.content && score(r))
+    } catch (e) {
+      if (e instanceof RequestError && e.status < 500) throw e
+      notices.add('部分材料关键词补检失败。')
+      return []
+    }
+  }))
+  const native = distinct(await reviewPassages(principal, distinct([...hits, ...extra.flat()])))
+  // Limit the specialist's context to sources actually naming the workpiece.
+  return native.filter(r => !group.material || score(r)).slice(0, 36)
+}
+
+// Restore whitespace from the native chunk without accepting rewritten numbers or punctuation.
+function original(text: string, quote: string) {
+  if (!quote || typeof quote !== 'string' || !quote.trim()) return ''
+  if (text.includes(quote)) return quote
+  const compact = quote.replace(/\s/g, '')
+  const start = text.replace(/\s/g, '').indexOf(compact)
+  if (start < 0) return ''
+  const chars = [...text.matchAll(/\S/g)]
+  return text.slice(chars[start].index, chars[start + compact.length - 1].index! + 1)
+}
+
+async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, notices: Set<string>) {
+  const passages = refs.map((ref, i) => ({ source: 'E' + (i+1), title: ref.knowledge_title, content: ref.content!.slice(0, 2200) }))
+  return run(group.process, { group, passages }, (value, last) => {
+    if (!Array.isArray(value.rows)) throw Error('缺少rows')
+    const findings: Finding[] = []
+    for (const row of value.rows) {
+      const index = passages.findIndex(p => p.source === row?.source)
+      const ref = refs[index]
+      const quote = ref && original(ref.content!, row.quote)
+      const measured = ['A','B'].includes(row.grade)
+      const raw = measured && quote ? original(quote, row.raw) : ''
+      if (!quote || !['A','B','C','D'].includes(row.grade) || typeof row.reason !== 'string' ||
+          (measured && (!raw || !group.metrics.some(m => m.id === row.metric)))) {
+        if (!last) throw Error('部分证据不符。逐字摘录连续quote，raw须包含于quote，核对source和metric编号。')
+        notices.add('有候选资料未通过原文校验，已排除。')
+        continue
+      }
+      if (measured && (!mentions(ref.content!, group.material) || !/\d/.test(raw))) {
+        notices.add('已排除缺少目标材料或数值的实测候选。')
+        continue
+      }
+      if (!measured && findings.some(f => f.ref.id === ref.id && f.citation.quote === quote)) continue
+      const model = typeof row.model === 'string' && row.model && ref.content!.includes(row.model) ? row.model : null
+      const citation: Citation = { chunk_id: ref.id!, quote, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
+      findings.push({ id: '', metric: row.metric, grade: row.grade, reason: row.reason, raw, model, citation, ref, group })
+    }
+    return findings
+  })
+}
+
+function status(comparisons: Metric['comparisons']): Metric['status'] {
+  const direct = comparisons.filter(c => c.comparability === 'comparable').map(c => c.numeric_relation)
+  if (direct.includes('within') && direct.includes('outside')) return 'conflicting'
+  if (direct.includes('outside')) return 'not_met'
+  if (direct.includes('within') && direct.every(r => r === 'within')) return 'met'
+  return comparisons.length ? 'verify' : 'no_evidence'
+}
+
+function assemble(demand: string, groups: Group[], findings: Finding[], questions: string[]) {
+  const report: AgentReview = {
+    schema_version: '0.2', title: groups.map(g => g.material + ' ' + g.process + ' · ' + g.metrics.slice(0,3).map(m => m.name).join('、')).join(' / ').replace(/[\r\n]/g, '').slice(0,60),
+    scopes: [], cases: [], metrics: [], questions: questions.map(text => ({ text, metric_ids: [] })), device_assessments: [], summary: '',
+  }
+  const background: AgentResult['background'] = []
+  const basis = { object: null, method: null, numerator: null, denominator: null, conditions: [] }
+  for (const group of groups) {
+    const { process, material, conditions } = group
+    const scope_id = 'S' + (report.scopes.length + 1)
+    report.scopes.push({ id: scope_id, process, material: material || null, conditions, quote: demand })
+    for (const { id, name, quote, raw } of group.metrics) {
+      const target = raw ? reading(raw) : null
+      const comparisons: Metric['comparisons'] = []
+      for (const f of findings.filter(f => f.metric === id && ['A','B'].includes(f.grade))) {
+        const observed = reading(f.raw)
+        const citations = [f.citation]
+        report.cases.push({ id: f.id, model: f.model, process, material: material || null, conditions: [], citations })
+        comparisons.push({ id: 'V' + f.id, case_id: f.id, observed, basis, citations, evidence_type: 'measurement',
+          comparability: f.grade === 'A' ? 'comparable' : 'partial', numeric_relation: compare(target, observed), reason: f.reason })
+      }
+      report.metrics.push({ id, scope_id, name, key: name, original_term: quote, quote, target, basis: { ...basis, conditions },
+        comparisons, status: status(comparisons), reason: comparisons.length ? '按原始记录逐项核对，分项结果不能证明同时满足。' : '未找到同对象、同指标的可核对实测记录。' })
+    }
+    const metrics = report.metrics.filter(m => m.scope_id === scope_id)
+    const samples = report.cases.filter(c => c.model && metrics.some(m => m.comparisons.some(v => v.case_id === c.id)))
+    for (const model of new Set(samples.map(s => s.model!))) {
+      const case_ids = samples.filter(s => s.model === model).map(s => s.id)
+      const metric_results = metrics.map(m => {
+        const readings = m.comparisons.filter(c => case_ids.includes(c.case_id))
+        return { metric_id: m.id, comparison_ids: readings.map(c => c.id), status: status(readings) }
+      })
+      report.device_assessments.push({ scope_id, model, case_ids, metric_results, joint_case_ids: [],
+        assessment: metric_results.some(m => m.status === 'not_met') ? 'gap' : 'needs_validation', summary: '需按同组样片验证全部指标。' })
     }
   }
-  throw new RequestError(502, '初审结果未通过校验，请重试。' + correction.split('失败，').pop()?.slice(0, 120))
+  for (const { grade, reason, citation } of findings) {
+    if (grade === 'C' || grade === 'D') background.push({ grade, reason, citation })
+  }
+  report.summary = reviewConclusion(report.metrics) || '分项实测满足，需核对同一组样片能否同时满足。'
+  return { report, background }
+}
+
+export async function generateAgentReview(principal: Principal, input: ReviewRequest): Promise<AgentResult> {
+  const ids = [sourceNames.capabilities, depositionJournalLibrary, sourceNames.meetings].map(name => selectLibrary(principal.libraries, name))
+  const { groups, stages } = input.intake ?? await parseIntake(principal, input)
+  const run = await specialists(principal, stages)
+  const notices = new Set<string>()
+  const findings: Finding[] = []
+  for (const group of groups) {
+    const refs = await retrieve(principal, run, ids, group, notices)
+    findings.push(...await assess(group, refs, run, notices))
+  }
+  findings.forEach((f,i) => { f.id = 'F' + (i+1) })
+  const candidates = findings.map(({ ref, group, ...f }) => ({ ...f, material: group.material, process: group.process, context: ref.content?.slice(0, 1400) }))
+  const { accepted, questions } = await run('audit', { demand: input.demand, groups, candidates }, (value, last) => {
+    if (!Array.isArray(value.decisions) || !Array.isArray(value.questions)) throw Error('缺少复核结果')
+    const accepted: Finding[] = []
+    for (const f of findings) {
+      const decision = value.decisions.find(d => d?.id === f.id)
+      const order = ['A','B','C','D','X']
+      if (!decision || !order.includes(decision.grade)) {
+        if (!last) throw Error('请完整复核每个F编号')
+        notices.add('部分候选未获复核，已排除。')
+        continue
+      }
+      if (decision.grade === 'X') continue
+      const grade = order.indexOf(decision.grade) > order.indexOf(f.grade) ? decision.grade : f.grade
+      accepted.push({ ...f, grade, reason: typeof decision.reason === 'string' && decision.reason.trim() ? decision.reason : f.reason })
+    }
+    const questions = value.questions.filter(q => typeof q === 'string' && q.trim() && supportedQuestion(q, input.demand)).slice(0,3)
+    if (!questions.length) questions.push('请在同一组样片上按需求原文逐项量测，并记录设备、工艺条件及统计口径。')
+    return { accepted, questions: questions as string[] }
+  })
+  const references = [...new Map(accepted.map(({ ref }) => [ref.id, { id: ref.id, knowledge_id: ref.knowledge_id,
+    knowledge_base_id: ref.knowledge_base_id, knowledge_filename: ref.knowledge_filename, knowledge_title: ref.knowledge_title,
+    chunk_type: ref.chunk_type, chunk_index: ref.chunk_index, source_locators: ref.source_locators, source_chunk_id: ref.source_chunk_id }])).values()]
+  const { sessionId, messageId } = stages.at(-1)!
+  const result = { ...assemble(input.demand, groups, accepted, questions), references, sessionId, messageId, stages, notices: [...notices] }
+  await checkAgentSources(principal, result)
+  return result
 }

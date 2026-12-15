@@ -1,51 +1,94 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import example from '../../docs/poc/technical-review/example.json' with { type: 'json' }
-import { generateAgentReview } from './technicalReviewService'
-import { reviewAgentName } from './technicalReviewAgent'
+import Ajv2020 from 'ajv/dist/2020.js'
+import schema from '../../docs/poc/technical-review/schema.json' with { type: 'json' }
+import { checkAgentSources, generateAgentReview, reading, mentions } from './technicalReviewService'
+import { compare, numericalNote, supportedQuestion } from '../src/views/customer-insights/reviewComparison'
 
-test('three-library review runs without customer records, trend analysis or research jobs', async t => {
+test('incidental materials cannot support measurements', () => {
+  const text = 'SiO₂ DummyとSiC Trayの区別 E.R.=1600 nm/min Sel.=27'
+  assert.equal(mentions(text, 'SiC'), false)
+  assert.equal(mentions(text, 'SiO2'), false)
+  assert.equal(mentions('SiO₂硬掩膜，SiC沟槽', 'SiO₂'), false)
+  assert.equal(mentions('SiO₂硬掩膜，SiC沟槽', 'SiC'), true)
+  assert.equal(mentions('TiO2 film', 'TiO₂'), true)
+  assert.equal(mentions('InPのエッチング結果', 'InP'), true)
+})
+
+test('follow-up cannot change acceptance boundaries or introduce a derived ratio', () => {
+  assert.equal(supportedQuestion('核对角度>90°', '角度≥90°'), false)
+  assert.equal(supportedQuestion('验证深宽比1:2', '深2 μm，宽1 μm'), false)
+  assert.equal(supportedQuestion('复核选择比≥5:1', '选择比≥5:1'), true)
+})
+
+test('raw comparison keeps units, ranges and uncertainty', () => {
+  assert.equal(compare(reading('≥2.0 μm/min'), reading('1762 nm/min')), 'outside')
+  assert.equal(compare(reading('≥90°'), reading('70～90°')), 'overlap')
+  assert.equal(compare(reading('≤2%'), reading('±4.04%')), 'undetermined')
+  assert.equal(compare(reading('≥2.45'), reading('2.46')), 'within')
+})
+
+test('platform provisions flat specialists, routes per group, retries only the failing step and checks native sources', async t => {
   const libraries = ['ULVAC设备工艺能力库', '爱发科技术期刊', '专家会议'].map((name, i) => ({ name, id: String(i) }))
-  const demand = example.scopes[0].quote
-  const citations = [...example.cases, ...example.metrics.flatMap(m => m.comparisons)].flatMap(m => m.citations)
-  const chunks = [...new Set(citations.map(c => c.chunk_id))].map(id => ({
-    id, knowledge_id: 'file', knowledge_base_id: '0', is_enabled: true,
-    content: citations.filter(c => c.chunk_id === id).map(c => c.quote).join('\n'),
-    chunk_type: id.endsWith('image') ? 'image_ocr' : 'text',
+  const principal = { scope: 'test', headers: {}, libraries }
+  const demand = 'InP刻蚀速率≥2 μm/min，TiO₂成膜温度≤150℃'
+  const groups = [
+    { material: 'InP', process: '刻蚀', conditions: [], metrics: [{ name: '速率', quote: '速率≥2 μm/min', raw: '≥2 μm/min' }] },
+    { material: 'TiO₂', process: '成膜', conditions: [], metrics: [{ name: '温度', quote: '温度≤150℃', raw: '≤150℃' }] },
+  ]
+  const chunks = ['InP 速率 1762 nm/min','TiO2 sputtering','速度 10 nm/min'].map((content, i) => ({
+    id: 'chunk' + i, knowledge_id: 'file', knowledge_base_id: '0', is_enabled: true, content, chunk_type: 'text',
   }))
-  const searched: string[] = []
+  const searched = new Set<string>()
+  const agents: any[] = []
   let calls = 0
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
     const path = url.pathname.slice('/api/v1'.length)
     const body = JSON.parse(String(init.body || '{}'))
     const ok = (data: unknown) => Response.json({ data })
-    if (path === '/agents') return ok([{ id: 'agent', name: reviewAgentName, config: {
-      agent_mode: 'smart-reasoning', system_prompt: 'test', rerank_model_id: 'rerank', kb_selection_mode: 'selected',
-      knowledge_bases: libraries.map(l => l.id), skills_selection_mode: 'none', mcp_selection_mode: 'none',
-      allowed_tools: ['search_knowledge', 'read_document'],
-    } }])
+    if (path === '/agents') {
+      if (!body.name) return ok(agents)
+      agents.push({ ...body, id: body.name })
+      return ok(agents.at(-1))
+    }
+    if (path === '/models') return ok([{ id: 'm', type: 'KnowledgeQA', status: 'active' }])
+    if (path.endsWith('/hybrid-search')) return ok([])
     if (path === '/knowledge-search') {
-      assert.equal(body.query, demand)
-      searched.push(body.knowledge_base_ids[0])
+      searched.add(body.knowledge_base_ids[0])
       return ok(body.knowledge_base_ids[0] === '0' ? chunks : [])
     }
     if (path === '/sessions') return ok({ id: 'session' })
-    if (path === '/agent-chat/session') {
-      const query = JSON.parse(body.query)
-      assert.equal(query.demand, demand)
-      assert.ok(query.contract.root.device_assessments)
-      assert.equal(query.passages.length, chunks.length)
-      assert.equal(query.points, undefined)
+    if (path === '/knowledge-chat/session') {
+      const { data } = JSON.parse(body.query)
+      assert.equal(body.agent_enabled, false)
       assert.equal(body.web_search_enabled, false)
-      if (calls) assert.match(query.correction, /校验失败/)
-      const final_content = JSON.stringify(calls++ ? example : { opinion: '旧版', matches: [] })
+      const row = { metric: 'R1', source: 'E1', quote: chunks[0].content, raw: '1762 nm/min', grade: 'B', reason: '历史记录' }
+      const responses = {
+        'ULVAC 工艺需求解析专家': { decision: 'ready', subject: 'InP', goal: '速率≥2 μm/min', groups },
+        'ULVAC 技术资料检索专家': { queries: [data.group?.material] },
+        'ULVAC 刻蚀工艺专家': { rows: [row, { ...row, source: 'E3', quote: chunks[2].content, raw: '10 nm/min' }] },
+        'ULVAC 成膜工艺专家': { rows: [{ grade: 'C', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
+        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', grade: 'A' }, { id: 'F2', grade: 'C' }], questions: ['核对温度'] },
+      }
+      const final_content = body.agent_id === 'ULVAC 刻蚀工艺专家' && !calls++ ? '{' : JSON.stringify(responses[body.agent_id])
       return new Response('data: ' + JSON.stringify({ response_type: 'complete', data: { final_content } }) + '\n\n')
     }
     if (path.startsWith('/chunks/by-id/')) return ok(chunks.find(c => path.endsWith(c.id)))
     assert.fail(path)
   })
-  const result = await generateAgentReview({ scope: 'test', headers: {}, libraries }, { demand, title: 'InP' })
-  assert.deepEqual(searched.sort(), ['0','1','2'])
+  const result = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.deepEqual([...searched].sort(), ['0','1','2'])
+  assert.equal(agents.length, 5)
   assert.equal(calls, 2)
-  assert.deepEqual(result.report, example)
+  assert.equal(result.stages?.length, 7)
+  assert.equal(result.report.metrics[0].comparisons.length, 1)
+  assert.deepEqual(result.report.metrics.map(m => m.status), ['verify','no_evidence'])
+  assert.match(numericalNote(reading('≤2%'), {
+    ...result.report.metrics[0].comparisons[0], observed: reading('WIW ±4.04%'),
+  }), /若统计口径一致，超出上限 2.04/)
+  assert.equal(result.background?.length, 1)
+  const validate = new Ajv2020({ strict: false }).compile(schema)
+  assert.ok(validate(result.report), JSON.stringify(validate.errors))
+  chunks[1].content = 'changed'
+  await assert.rejects(checkAgentSources(principal, result))
 })

@@ -31,7 +31,8 @@ import { findEtchingFollowUp, type EtchingSourceChunk } from './etchingFollowUp'
 import { etchingWorkbookName } from '../src/views/customer-insights/etchingWorkbookReview'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 
-import { screenDemand, screeningAgent, screeningPrompt } from './reviewScreening'
+import { parseIntake } from './reviewSpecialists'
+import { screeningAgent, screeningPrompt } from './reviewScreening'
 
 
 const { Pool } = pg
@@ -618,24 +619,10 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryS
     }
     archiveSource = { files: snapshot.files, leadFileId: snapshot.leadFileId }
   }
-  let refusal: string | null
-  try {
-    refusal = await screenDemand(input.demand, async () => {
-      const session = await createProfileSession(principal, '初审受理判断', screeningAgent)
-      const query = JSON.stringify({
-        demand: input.demand, process: input.process,
-        instructions: '材料化学式和掺杂前缀（如 p-GaN、n-SiC）本身就是加工对象，无需再给出具体器件。多项需求只摘取第一组完整的 subject 和 goal 原文。仅有速率或预算，没有对象或目标时仍应拒绝。仅返回分类 JSON。',
-      })
-      return generateProfile(principal, session, query, AbortSignal.timeout(25_000))
-    })
-  } catch (error) {
-    if (error instanceof RequestError) throw error
-    throw new RequestError(503, '暂时无法判断受理条件，未发起初审，请稍后重试。')
-  }
-  if (refusal) throw new RequestError(422, refusal)
+  const intake = await parseIntake(principal, input)
   const record: ReviewHistoryInput = input.kind === 'archive' || input.kind === 'demand' ? input : { ...input, kind: 'manual' }
   const { rows } = await pool.query(`INSERT INTO customer_technical_reviews (scope, id, input, archive_source)
-    VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), record, archiveSource])
+    VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), { ...record, intake }, archiveSource])
   return rows[0]
 }
 
