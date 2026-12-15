@@ -1,4 +1,4 @@
-import { prioritize } from './reviewEvidence'
+import { previousChars, prioritize } from './reviewEvidence'
 import { isOriginalEvidence, splitSearchHit } from './technicalReviewAgent'
 import { parseIntake, specialists, type Group, type ReviewRequest } from './reviewSpecialists'
 import { compare, reviewConclusion, supportedQuestion } from '../src/views/customer-insights/reviewComparison'
@@ -119,11 +119,11 @@ function original(text: string, quote: string) {
 function previousPassage(ref: KnowledgeReferenceLike, refs: KnowledgeReferenceLike[]) {
   if (!ref.chunk_index || ref.chunk_type !== 'text') return
   return refs.find(r => r.knowledge_id === ref.knowledge_id && r.knowledge_base_id === ref.knowledge_base_id &&
-    r.chunk_type === 'text' && r.chunk_index === ref.chunk_index! - 1)?.content?.slice(-400)
+    r.chunk_type === 'text' && r.chunk_index === ref.chunk_index! - 1)?.content?.slice(-previousChars)
 }
 
 async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, notices: Set<string>) {
-  const passages = refs.map((ref, i) => ({ source: 'E' + (i+1), title: ref.knowledge_title, previous: previousPassage(ref, refs), content: ref.content!.slice(0, 2200) }))
+  const passages = refs.map((ref, i) => ({ source: 'E' + (i+1), title: ref.knowledge_title, previous: previousPassage(ref, refs), content: ref.content! }))
   // Preserve individually validated rows if another row needs a correction.
   const findings: Finding[] = []
   return run(group.process, { group, passages }, (value, last) => {

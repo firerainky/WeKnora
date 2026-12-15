@@ -415,7 +415,7 @@ async function buildReview() {
           </div>
           <label class="manual-text">
             <span>需求原文</span>
-            <textarea v-model="manualText" required maxlength="3000" rows="6"
+            <textarea v-model="manualText" required maxlength="30000" rows="6"
               placeholder="填写应用、材料或工艺，再补充可对照的指标或具体问题。例如 6 英寸蓝宝石刻蚀，目标深度 70 μm。" />
           </label>
         </template>

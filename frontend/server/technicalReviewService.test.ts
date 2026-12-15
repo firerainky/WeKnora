@@ -8,13 +8,18 @@ import { compare, numericalNote, supportedQuestion } from '../src/views/customer
 
 test('prioritizes native measurements, including those near the end of long passages', () => {
   const record = 'InP etching E.R.=1240 nm/min'
-  const content = 'irrelevant line\n'.repeat(250) + record
+  const content = 'irrelevant line\n'.repeat(500) + record
   const refs = prioritize([{ id: 'a', content: 'InP optical devices' }, { id: 'b', content },
     { id: 'c', content }], { material: 'InP', process: '刻蚀', metrics: [], conditions: [] })
   assert.deepEqual(refs.map(r => r.id), ['b','a'])
   assert.ok(refs[0].content.includes(record))
   assert.ok(content.includes(refs[0].content))
-  assert.ok(refs[0].content.length <= 2200)
+  assert.equal(refs[0].content.length, 4400)
+})
+
+test('keeps up to 32 distinct technical passages', () => {
+  const refs = Array.from({ length: 35 }, (_, i) => ({ id: String(i), content: 'InP etching sample ' + i }))
+  assert.equal(prioritize(refs, { material: 'InP', process: '刻蚀', metrics: [], conditions: [] }).length, 32)
 })
 
 test('case variants of hyphenated materials match without counting author abbreviations', () => {
@@ -72,6 +77,7 @@ test('platform provisions flat specialists, routes per group, retries only the f
     const ok = (data: unknown) => Response.json({ data })
     if (path === '/agents') {
       if (!body.name) return ok(agents)
+      assert.equal(body.config.max_completion_tokens, 16384)
       agents.push({ ...body, id: body.name })
       return ok(agents.at(-1))
     }
@@ -90,6 +96,7 @@ test('platform provisions flat specialists, routes per group, retries only the f
       if (body.agent_id === 'ULVAC 技术复核专家') assert.match(system, /supported.*applicability/s)
       if (body.agent_id.endsWith('工艺专家')) assert.match(system, /measurement/)
       assert.equal(body.agent_enabled, false)
+      assert.equal(Object.hasOwn(body, 'reasoning_effort'), false, 'respect the saved reasoning setting')
       assert.equal(body.web_search_enabled, false)
       if (emptyFilm && body.agent_id === 'ULVAC 技术复核专家') {
         assert.ok(data.candidates.every(c => c.process !== '成膜'), 'empty results must not create background candidates')

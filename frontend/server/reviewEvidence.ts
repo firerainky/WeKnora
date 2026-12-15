@@ -1,6 +1,11 @@
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
 import type { Group } from './reviewSpecialists'
 
+// Bound the specialist input in characters. Model tokenization depends on the provider.
+const passageChars = 4400
+const maxPassages = 32
+export const previousChars = 800
+
 const processTerms = {
   刻蚀: /刻蚀|蚀刻|etch|エッチング|\bICP\b|\bE\.?R\.?\s*[:=]|trench|沟槽/i,
   成膜: /成膜|溅射|沉积|蒸镀|sputter|deposi|\b(?:ALD|PVD|CVD)\b|スパッタ/i,
@@ -25,8 +30,8 @@ export function prioritize(refs: KnowledgeReferenceLike[], group: Group) {
         (goal.test(nearby) && !nearby.includes('历史实测') ? 2 : 0)
       if (weight > score) { score = weight; offset = line.index! }
     }
-    const start = Math.max(0, Math.min(offset - 400, text.length - 2200))
-    return { ref: { ...ref, content: text.slice(start, start + 2200) }, score, index }
+    const start = Math.max(0, Math.min(offset - previousChars, text.length - passageChars))
+    return { ref: { ...ref, content: text.slice(start, start + passageChars) }, score, index }
   })
   const seen = new Set<string>()
   return ranked.sort((a,b) => b.score - a.score || a.index - b.index).flatMap(({ ref, score }) => {
@@ -34,5 +39,5 @@ export function prioritize(refs: KnowledgeReferenceLike[], group: Group) {
     if (seen.has(key)) return []
     seen.add(key)
     return [{ ref, score }]
-  }).filter(({score}, i) => score > 0 || i < 5).slice(0, 24).map(r => r.ref)
+  }).filter(({score}, i) => score > 0 || i < 5).slice(0, maxPassages).map(r => r.ref)
 }
