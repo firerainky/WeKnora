@@ -8,6 +8,26 @@ const applicability = { comparable: '同条件可比', partial: '部分可比', 
 const props = defineProps<{ result: AgentResult; inHistory?: boolean }>()
 const emit = defineEmits<{ source: [target: ReferenceSourceTarget] }>()
 const report = computed(() => props.result.report)
+const workflow = computed(() => {
+  const lines: { label: string; names: string[] }[] = []
+  let index = 0
+  for (const { name, attempt } of props.result.stages ?? []) {
+    if (attempt > 1 && lines.length) {
+      const names = lines[lines.length - 1].names
+      names[names.length - 1] = name + '（重试）'
+      continue
+    }
+    if (name === '技术资料检索专家') {
+      const scope = report.value.scopes[index++]
+      lines.push({ label: scope ? [scope.material, scope.process].filter(Boolean).join(' ') : '', names: [name] })
+    } else if (name.endsWith('工艺专家') && lines.length) {
+      lines[lines.length - 1].names.push(name)
+    } else {
+      lines.push({ label: index > 1 ? '合并复核' : '', names: [name] })
+    }
+  }
+  return lines
+})
 const selected = ref(-1)
 const expanded = ref('')
 const device = computed(() => report.value.device_assessments[selected.value])
@@ -75,7 +95,9 @@ function open(citation: Citation) {
         · {{ deviceLabels[item.assessment] }} · {{ item.metric_results.filter(r => r.status === 'met').length }}/{{ item.metric_results.length }} 项已证实满足
       </button>
     </nav>
-    <small v-if="result.stages?.length">{{ result.stages.map(s => s.name + (s.attempt > 1 ? '（重试）' : '')).join(' → ') }}</small>
+    <div v-for="(line, i) in workflow" :key="i"><small>
+      <strong v-if="line.label">{{ line.label }}　</strong>{{ line.names.join(' → ') }}
+    </small></div>
     <p v-for="notice in result.notices" :key="notice">{{ notice }}</p>
     <p class="conclusion">{{ headline }}</p>
     <table v-if="rows.length">
@@ -115,6 +137,10 @@ function open(citation: Citation) {
               <div v-for="c in row.comparisons" :key="c.id">
                 <strong>{{ [c.sample?.model, c.sample?.material, c.sample?.process, ...(c.sample?.conditions ?? [])].filter(Boolean).join(' · ') }}</strong>
                 <template v-if="result.evidenceReasons?.[c.id]">
+                  <template v-if="result.evidenceChecks?.[c.id]">
+                    <div>证据归属　{{ result.evidenceChecks[c.id].object }}</div>
+                    <div>指标含义　{{ result.evidenceChecks[c.id].quantity }}</div>
+                  </template>
                   <div>实测依据　{{ result.evidenceReasons[c.id] }}</div>
                   <div>需求适用性　{{ applicability[c.comparability] }} · {{ c.reason }}</div>
                 </template>

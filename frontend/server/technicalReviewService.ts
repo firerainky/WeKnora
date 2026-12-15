@@ -38,7 +38,7 @@ async function reviewPassages(principal: Principal, hits: KnowledgeReferenceLike
 }
 
 type Run = Awaited<ReturnType<typeof specialists>>
-type Finding = { reviewReason?: string; id: string; metric: string; kind: 'measurement'|'background'|'lead'; applicability?: Metric['comparisons'][number]['comparability']; raw: string; reason: string
+type Finding = { previous?: string; object?: string; quantity?: string; reviewReason?: string; id: string; metric: string; kind: 'measurement'|'background'|'lead'; applicability?: Metric['comparisons'][number]['comparability']; raw: string; reason: string
   citation: Citation; model: string | null; ref: KnowledgeReferenceLike; group: Group }
 type Metric = AgentReview['metrics'][number]
 
@@ -60,8 +60,8 @@ export function mentions(text: string, material: string) {
   const token = material.normalize('NFKC').trim()
   if (!token) return false
   // Exclude incidental mentions before ranking, even if both models would agree.
-  const normalized = text.normalize('NFKC').replace(/(\b[A-Za-z][a-zA-Z0-9]*|[\u4e00-\u9fff]+)\s*(?:作为|用作|制成的)?\s*(?:tray\b|dummy\b|carrier\b|(?:hard\s*)?mask\b|载盘|托盘|陪片|假片|硬?掩膜|硬?掩模)/gi, ' ')
-  if (!/^[A-Za-z0-9]+$/.test(token)) return normalized.includes(token)
+  const normalized = text.normalize('NFKC').replace(/\bet\s+al\./gi, ' ').replace(/(\b[A-Za-z][a-zA-Z0-9]*|[\u4e00-\u9fff]+)\s*(?:作为|用作|制成的)?\s*(?:tray\b|dummy\b|carrier\b|(?:hard\s*)?mask\b|载盘|托盘|陪片|假片|硬?掩膜|硬?掩模)/gi, ' ')
+  if (!/^[A-Za-z0-9]+$/.test(token)) return normalized.toLowerCase().includes(token.toLowerCase())
   return new RegExp('(?<![a-zA-Z0-9])' + token + '(?![a-zA-Z0-9])', 'i').test(normalized)
 }
 
@@ -116,8 +116,14 @@ function original(text: string, quote: string) {
   return text.slice(chars[start].index, chars[start + compact.length - 1].index! + 1)
 }
 
+function previousPassage(ref: KnowledgeReferenceLike, refs: KnowledgeReferenceLike[]) {
+  if (!ref.chunk_index || ref.chunk_type !== 'text') return
+  return refs.find(r => r.knowledge_id === ref.knowledge_id && r.knowledge_base_id === ref.knowledge_base_id &&
+    r.chunk_type === 'text' && r.chunk_index === ref.chunk_index! - 1)?.content?.slice(-400)
+}
+
 async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, notices: Set<string>) {
-  const passages = refs.map((ref, i) => ({ source: 'E' + (i+1), title: ref.knowledge_title, content: ref.content!.slice(0, 2200) }))
+  const passages = refs.map((ref, i) => ({ source: 'E' + (i+1), title: ref.knowledge_title, previous: previousPassage(ref, refs), content: ref.content!.slice(0, 2200) }))
   // Preserve individually validated rows if another row needs a correction.
   const findings: Finding[] = []
   return run(group.process, { group, passages }, (value, last) => {
@@ -131,7 +137,7 @@ async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, no
       const measured = row.kind === 'measurement'
       const raw = measured && quote ? original(quote, row.raw) : ''
       if (!quote || !['measurement','background','lead'].includes(row.kind) || typeof row.reason !== 'string' ||
-          (measured && (!raw || !group.metrics.some(m => m.id === row.metric)))) {
+          (measured && (!raw || ![row.object, row.quantity].every(v => typeof v === 'string' && v.trim()) || !group.metrics.some(m => m.id === row.metric)))) {
         invalid = true
         continue
       }
@@ -143,12 +149,49 @@ async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, no
         ? f.metric === row.metric && f.raw === raw : !f.raw))) continue
       const model = typeof row.model === 'string' && row.model && ref.content!.includes(row.model) ? row.model : null
       const citation: Citation = { chunk_id: ref.id!, quote, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
-      findings.push({ id: '', metric: row.metric, kind: row.kind, reason: row.reason, raw, model, citation, ref, group })
+      findings.push({ id: '', metric: row.metric, kind: row.kind, object: row.object, quantity: row.quantity, reason: row.reason, raw, model, citation, ref, group })
     }
-    if (invalid && !last) throw Error('请逐字摘录短句，禁止省略、拼接，核对source和metric编号，raw须包含于quote。')
+    if (invalid && !last) throw Error('请逐字摘录短句，禁止省略、拼接，核对source和metric编号，实测须填object和quantity，raw须包含于quote。')
     if (invalid) notices.add('有候选资料未通过原文校验，已排除。')
     return findings
   })
+}
+
+// Search excerpts may span chunks. Resolve only an already quoted passage,
+// never expand the evidence to another document or trust the search offset.
+async function locate(principal: Principal, rows: Finding[], refs: KnowledgeReferenceLike[], notices: Set<string>) {
+  type Chunk = KnowledgeReferenceLike & { is_enabled: boolean }
+  const cache = new Map<string, ReturnType<typeof upstreamJSON>>()
+  function read(path: string) {
+    if (!cache.has(path)) cache.set(path, upstreamJSON(path, principal.headers))
+    return cache.get(path)!
+  }
+  const located: Finding[] = []
+  for (const row of rows) {
+    const { ref, citation } = row
+    if (!principal.libraries.some(lib => lib.id === ref.knowledge_base_id)) throw new Error()
+    const { data }: { data: Chunk } = await read('/chunks/by-id/' + encodeURIComponent(ref.id!))
+    if (!data?.is_enabled || data.id !== ref.id || data.knowledge_id !== ref.knowledge_id ||
+        data.knowledge_base_id !== ref.knowledge_base_id) throw new Error()
+    const matches = (c: Chunk) => c.id && c.is_enabled && c.knowledge_id === ref.knowledge_id &&
+      c.knowledge_base_id === ref.knowledge_base_id && isOriginalEvidence(c) && c.content?.includes(citation.quote!)
+    let chunk: Chunk | undefined = matches(data) ? data : undefined
+    for (let page = 1; !chunk; page++) {
+      const result = await read('/chunks/' + encodeURIComponent(ref.knowledge_id!) + '?page=' + page + '&page_size=100')
+      if (!Array.isArray(result.data)) throw new Error()
+      chunk = result.data.find(matches)
+      if (!result.data.length || page * 100 >= (result.total ?? 0)) break
+    }
+    if (!chunk) {
+      notices.add('部分引文无法定位到单个原文片段，已排除。')
+      continue
+    }
+    if (located.some(f => f.ref.id === chunk.id && f.metric === row.metric && f.kind === row.kind && f.raw === row.raw)) continue
+    located.push({ ...row, previous: previousPassage(chunk, refs), model: row.model && chunk.content!.includes(row.model) ? row.model : null,
+      ref: { ...chunk, knowledge_title: ref.knowledge_title, knowledge_filename: ref.knowledge_filename },
+      citation: { ...citation, chunk_id: chunk.id!, kind: chunk.chunk_type?.startsWith('image_') ? 'image' : 'text' } })
+  }
+  return located
 }
 
 function status(comparisons: Metric['comparisons']): Metric['status'] {
@@ -166,6 +209,7 @@ function assemble(demand: string, groups: Group[], findings: Finding[], question
   }
   const background: AgentResult['background'] = []
   const evidenceReasons: Record<string, string> = {}
+  const evidenceChecks: NonNullable<AgentResult['evidenceChecks']> = {}
   const basis = { object: null, method: null, numerator: null, denominator: null, conditions: [] }
   for (const group of groups) {
     const { process, material, conditions } = group
@@ -177,6 +221,7 @@ function assemble(demand: string, groups: Group[], findings: Finding[], question
       for (const f of findings.filter(f => f.metric === id && f.kind === 'measurement')) {
         const observed = reading(f.raw)
         evidenceReasons['V' + f.id] = f.reason
+        evidenceChecks['V' + f.id] = { object: f.object!, quantity: f.quantity! }
         const citations = [f.citation]
         report.cases.push({ id: f.id, model: f.model, process, material: material || null, conditions: [], citations })
         comparisons.push({ id: 'V' + f.id, case_id: f.id, observed, basis, citations, evidence_type: 'measurement',
@@ -201,7 +246,7 @@ function assemble(demand: string, groups: Group[], findings: Finding[], question
     if (kind !== 'measurement') background.push({ grade: kind === 'lead' ? 'D' : 'C', reason: reviewReason || reason, citation })
   }
   report.summary = reviewConclusion(report.metrics) || '分项实测满足，需核对同一组样片能否同时满足。'
-  return { report, background, evidenceReasons }
+  return { report, background, evidenceReasons, evidenceChecks }
 }
 
 export async function generateAgentReview(principal: Principal, input: ReviewRequest): Promise<AgentResult> {
@@ -213,7 +258,7 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
   for (const group of groups) {
     const refs = await retrieve(principal, run, ids, group, notices)
     const rows = await assess(group, refs, run, notices)
-    findings.push(...rows)
+    findings.push(...await locate(principal, rows, refs, notices))
   }
   findings.forEach((f,i) => { f.id = 'F' + (i+1) })
   const candidates = findings.map(({ ref, group, ...f }) => ({ ...f, material: group.material, process: group.process, context: ref.content }))
@@ -222,13 +267,22 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
     const accepted: Finding[] = []
     for (const f of findings) {
       const decision = value.decisions.find(d => d?.id === f.id)
-      if (typeof decision?.supported !== 'boolean' || typeof decision.reason !== 'string' || !decision.reason.trim() ||
+      if (![decision?.ownership, decision?.meaning].every(v => ['match','mismatch','unclear'].includes(v)) ||
+          typeof decision?.supported !== 'boolean' || typeof decision.reason !== 'string' || !decision.reason.trim() ||
           !['comparable','partial','unknown','incompatible'].includes(decision.applicability)) {
-        if (!last) throw Error('逐项提供F编号、布尔值supported、applicability和reason，不能用等级代替。')
+        if (!last) throw Error('逐项提供F编号、布尔值supported、ownership与meaning（match/mismatch/unclear）、applicability和reason，不能用等级代替。')
         notices.add('部分候选未获完整复核，已排除。')
         continue
       }
-      if (decision.supported) accepted.push({ ...f, applicability: decision.applicability, reviewReason: decision.reason })
+      if (!decision.supported || decision.ownership !== 'match' || decision.meaning !== 'match') continue
+      if (f.kind === 'measurement' && decision.applicability === 'comparable' &&
+          !original(f.ref.content!, decision.methodQuote)) {
+        if (!last) throw Error('同条件可比须逐字提供context里的工艺方法原文methodQuote，条件缺失请重新核对适用性。')
+        notices.add('部分同条件判断缺少工艺方法原文，已保留实测并标为待确认。')
+        accepted.push({ ...f, applicability: 'unknown', reviewReason: '未能从原文核实工艺方法。' })
+        continue
+      }
+      accepted.push({ ...f, applicability: decision.applicability, reviewReason: decision.reason })
     }
     const questions = value.questions.filter(q => typeof q === 'string' && q.trim() && supportedQuestion(q, input.demand)).slice(0,3)
     return { accepted, questions: questions as string[] }

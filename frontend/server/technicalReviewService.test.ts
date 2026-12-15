@@ -17,6 +17,11 @@ test('prioritizes native measurements, including those near the end of long pass
   assert.ok(refs[0].content.length <= 2200)
 })
 
+test('case variants of hyphenated materials match without counting author abbreviations', () => {
+  assert.equal(mentions('P-GaN 刻蚀速率', 'p-GaN'), true)
+  assert.equal(mentions('Chen et al. measured the etch rate', 'Al'), false)
+})
+
 test('incidental materials cannot support measurements', () => {
   const text = 'SiO₂ DummyとSiC Trayの区別 E.R.=1600 nm/min Sel.=27'
   assert.equal(mentions(text, 'SiC'), false)
@@ -48,7 +53,7 @@ test('platform provisions flat specialists, routes per group, retries only the f
     { material: 'InP', process: '刻蚀', conditions: [], metrics: [{ name: '速率', quote: '速率≥2 μm/min', raw: '≥2 μm/min' }] },
     { material: 'TiO₂', process: '成膜', conditions: [], metrics: [{ name: '温度', quote: '温度≤150℃', raw: '≤150℃' }] },
   ]
-  const chunks = ['InP 速率 1762 nm/min','TiO2 sputtering','速度 10 nm/min'].map((content, i) => ({
+  const chunks = ['InP ICP 速率 1762 nm/min','TiO2 sputtering','速度 10 nm/min'].map((content, i) => ({
     id: 'chunk' + i, knowledge_id: 'file', knowledge_base_id: '0', is_enabled: true, content, chunk_type: 'text',
   }))
   const searched = new Set<string>()
@@ -56,6 +61,10 @@ test('platform provisions flat specialists, routes per group, retries only the f
   let calls = 0
   let emptyFilm = false
   let applicability = 'partial'
+  let ownership = 'match', meaning = 'match'
+  let merged = false
+  const sibling = { ...chunks[0], id: 'sibling', chunk_index: 101 }
+  let methodQuote = 'ICP'
   let supported = true
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
     const path = url.pathname.slice('/api/v1'.length)
@@ -85,17 +94,25 @@ test('platform provisions flat specialists, routes per group, retries only the f
       if (emptyFilm && body.agent_id === 'ULVAC 技术复核专家') {
         assert.ok(data.candidates.every(c => c.process !== '成膜'), 'empty results must not create background candidates')
       }
-      const row = { metric: 'R1', source: 'E1', quote: chunks[0].content, raw: '1762 nm/min', kind: 'measurement', reason: '历史记录' }
+      const row = { metric: 'R1', source: 'E1', quote: chunks[0].content, raw: '1762 nm/min', kind: 'measurement', object: 'InP', quantity: '刻蚀速率', reason: '历史记录' }
       const responses = {
         'ULVAC 工艺需求解析专家': { decision: 'ready', subject: 'InP', goal: '速率≥2 μm/min', groups },
         'ULVAC 技术资料检索专家': { queries: [data.group?.material] },
         'ULVAC 刻蚀工艺专家': { rows: [row, { ...row, source: 'E3', quote: chunks[2].content, raw: '10 nm/min' }] },
         'ULVAC 成膜工艺专家': { rows: emptyFilm ? [] : [{ kind: 'background', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
-        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', supported, applicability, reason: '适用性复核' }, { id: 'F2', supported: true, applicability: 'unknown', reason: '相关论文' }], questions: emptyFilm ? [] : ['核对温度'] },
+        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', methodQuote, ownership, meaning, supported, applicability, reason: '适用性复核' }, { id: 'F2', ownership, meaning, supported: true, applicability: 'unknown', reason: '相关论文' }], questions: emptyFilm ? [] : ['核对温度'] },
       }
       const final_content = body.agent_id === 'ULVAC 刻蚀工艺专家' && calls++ ? '{"rows":[]}' : JSON.stringify(responses[body.agent_id])
       return new Response('data: ' + JSON.stringify({ response_type: 'complete', data: { final_content } }) + '\n\n')
     }
+    if (merged && path === '/chunks/file') {
+      const data = url.searchParams.get('page') === '1'
+        ? [{ ...sibling, knowledge_id: 'other' }, { ...sibling, is_enabled: false }]
+        : [sibling]
+      return Response.json({ data, total: 102 })
+    }
+    if (merged && path.endsWith('/chunk0')) return ok({ ...chunks[0], content: 'different' })
+    if (merged && path.endsWith('/sibling')) return ok(sibling)
     if (path.startsWith('/chunks/by-id/')) return ok(chunks.find(c => path.endsWith(c.id)))
     assert.fail(path)
   })
@@ -132,10 +149,33 @@ test('platform provisions flat specialists, routes per group, retries only the f
     assert.ok(validate(review.report), JSON.stringify(validate.errors))
   }
   calls = 0
+  methodQuote = 'RIE'
+  calls = 0
+  const unsupportedMethod = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.equal(unsupportedMethod.report.metrics[0].comparisons[0].comparability, 'unknown')
+  methodQuote = 'ICP'
+  for ([ownership, meaning] of [['mismatch','match'], ['match','unclear']]) {
+    calls = 0
+    const wrong = await generateAgentReview(principal, { demand, title: 'test' })
+    assert.equal(wrong.report.metrics[0].status, 'no_evidence')
+  }
+  ownership = meaning = 'match'
+  calls = 0
   supported = false
   const rejected = await generateAgentReview(principal, { demand, title: 'test' })
   assert.equal(rejected.report.metrics[0].comparisons.length, 0)
   assert.equal(rejected.report.metrics[0].status, 'no_evidence')
+  merged = supported = true
+  calls = 0
+  const rebound = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.equal(rebound.references[0].chunk_index, 101)
+  assert.equal(rebound.report.metrics[0].comparisons[0].citations[0].chunk_id, 'sibling')
+  sibling.content = 'missing'
+  calls = 0
+  const missing = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.equal(missing.references.length, 0)
+  assert.ok(missing.notices?.some(n => n.includes('无法定位')))
+  merged = false
   chunks[1].content = 'changed'
   await assert.rejects(checkAgentSources(principal, result))
 })
