@@ -11,7 +11,12 @@ type ReviewSubject = {
   title: string
   demand: string
 }
-export type ReviewHistoryInput = ReviewSubject & (
+export type TrendReviewInput = ReviewSubject & {
+  kind: 'demand'; snapshotId: string; demandId: string; customerId: string
+  evidence: { date: string; sheet: string; row: number; kind: 'lead' | 'report'; context: string[]; excerpts: string[] }[]
+  customerKey?: never; process?: never
+}
+export type ReviewHistoryInput = TrendReviewInput | ReviewSubject & (
   | { kind: 'archive'; customerKey: string; snapshotId: string; inputVersion: string; process?: never }
   | { kind: 'manual'; customerKey?: never; process?: ProcessKind }
 )
@@ -24,7 +29,7 @@ export type ReviewHistoryOutcome =
 
 export type ReviewArchiveSource = Pick<ArchiveSnapshot, 'files' | 'leadFileId'>
 export type ReviewHistorySummary = Omit<ReviewSubject, 'demand'> & {
-  kind: ReviewHistoryInput['kind'] | 'demand'
+  kind: ReviewHistoryInput['kind']
   legacyProcess?: boolean
   customerKey: string | null
   id: string
@@ -46,6 +51,11 @@ export const reviewHistoryLabels = {
 }
 
 const path = `${archivePath}/technical-reviews`
+export async function loadTrendReviewInput(snapshot: string, demand: string) {
+  const query = new URLSearchParams({ snapshot, demand })
+  return (await get<{ data: TrendReviewInput }>(archivePath + '/trends/review-input?' + query)).data
+}
+
 export async function listTechnicalReviews(customer?: string, before?: string) {
   const query = new URLSearchParams()
   if (customer) query.set('customer', customer)

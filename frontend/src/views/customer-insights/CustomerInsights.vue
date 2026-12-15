@@ -776,7 +776,7 @@ onBeforeUnmount(() => {
 
       <template v-if="isManualReview">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
-        <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}`"
+        <CustomerTechnicalReview :key="`manual:${auth.effectiveTenantId}:${auth.currentUserId}:${route.fullPath}`"
           :sources-loading="isLoading"
           @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @historical-source="openReviewSource" />
         <ProcessComparison :key="`process-history:${auth.effectiveTenantId}:${auth.currentUserId}`"

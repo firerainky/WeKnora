@@ -1,3 +1,4 @@
+import { trendReviewInput } from './trendReviewInput'
 import { backend, upstream, upstreamJSON, selectLibrary, readAnswer, RequestError, type Headers, type Library, type Principal } from './insightsClient'
 import { checkAgentSources, generateAgentReview } from './technicalReviewService'
 import { attachReportFollowUps, resolveTrendReview } from './trendResolution'
@@ -568,9 +569,22 @@ type ReviewHistorySubmission = ReviewHistoryInput | (Omit<Extract<ReviewHistoryI
   kind: 'unrecorded' | 'hypothetical'
 })
 
+async function currentReviewInput(principal: Principal, snapshot: string, demand: string) {
+  requireArchiveLibraries(principal.libraries)
+  const publication = await trendPublication(principal)
+  const input = trendReviewInput(publication.snapshot, snapshot, demand)
+  if (!input) throw new RequestError(409, '需求已更新或归属待核，请返回需求趋势重新选择。')
+  return input
+}
+
 async function createTechnicalReview(principal: Principal, input: ReviewHistorySubmission) {
   const { scope } = principal
-  if (!input || !['archive', 'manual', 'unrecorded', 'hypothetical'].includes(input.kind) ||
+  if (input?.kind === 'demand') {
+    const original = await currentReviewInput(principal, input.snapshotId, input.demandId)
+    if (original.demand !== input.demand) throw new RequestError(409, '需求内容已更新，请重新打开。')
+    input = original
+  }
+  if (!input || !['archive', 'manual', 'unrecorded', 'hypothetical', 'demand'].includes(input.kind) ||
     typeof input.demand !== 'string' || !input.demand.trim() || input.demand.length > 30000 ||
     typeof input.title !== 'string' || !input.title.trim() || input.title.length > 300 ||
     typeof input.company !== 'string' || input.company.length > 300 ||
@@ -604,7 +618,7 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryS
     throw new RequestError(503, '暂时无法判断受理条件，未发起初审，请稍后重试。')
   }
   if (refusal) throw new RequestError(422, refusal)
-  const record: ReviewHistoryInput = input.kind === 'archive' ? input : { ...input, kind: 'manual' }
+  const record: ReviewHistoryInput = input.kind === 'archive' || input.kind === 'demand' ? input : { ...input, kind: 'manual' }
   const { rows } = await pool.query(`INSERT INTO customer_technical_reviews (scope, id, input, archive_source)
     VALUES ($1, $2, $3, $4) RETURNING ${reviewSummaryColumns}`, [scope, randomUUID(), record, archiveSource])
   return rows[0]
@@ -1106,6 +1120,9 @@ createServer(async (req, res) => {
         throw new RequestError(400, '缺少客户或档案版本')
       }
       return json(res, 200, await customerOverview(principal, body.customer, body.snapshotId))
+    }
+    if (route === '/trends/review-input' && req.method === 'GET') {
+      return json(res, 200, await currentReviewInput(principal, url.searchParams.get('snapshot') || '', url.searchParams.get('demand') || ''))
     }
     if (route === '/trends' && req.method === 'GET') return json(res, 200, await trendPublication(principal))
     if (route === '/trends/refresh' && req.method === 'POST') {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import type { KnowledgeReferenceLike, ReferenceSourceTarget } from '@/utils/referenceSources'
 import type { ArchivedCompany } from './customerArchive'
@@ -15,6 +16,7 @@ import {
 } from './customerTechnicalReview'
 import { buildTechnicalReviewRows, reviewEvidenceCondition } from './technicalReviewRows'
 import {
+  loadTrendReviewInput, type TrendReviewInput,
   finishTechnicalReview, listTechnicalReviews, loadTechnicalReviewMeasurements, readTechnicalReview, readTechnicalReviewWorkbook,
   reviewHistoryLabels, startTechnicalReview, runAgentReview,
   type ReviewArchiveSource, type ReviewHistoryInput, type ReviewHistoryOutcome, type ReviewHistoryRecord, type ReviewHistorySummary,
@@ -48,13 +50,17 @@ const selectedSources = computed(() => selectedTopic.value?.records.map(record =
   excerpt: reviewSourceExcerpt(record),
   row: record.source,
 })) ?? [])
+const route = useRoute()
+const fromTrend = !props.company && typeof route.query.demand === 'string'
+const draft = ref<TrendReviewInput>()
+const draftError = ref('')
 const manualCompany = ref('')
 const manualText = ref('')
 const manualProcess = ref<ProcessKind | ''>('')
 const reviewInput = computed(() => props.company ? selectedTopic.value : {
   company: manualCompany.value.trim(), text: manualText.value.trim(),
 })
-const ready = computed(() => props.company ? !!selectedSources.value.length : !!manualText.value.trim())
+const ready = computed(() => fromTrend ? !!draft.value : props.company ? !!selectedSources.value.length : !!manualText.value.trim())
 const latest = ref<ReviewHistoryOutcome>()
 const latestId = ref('')
 const historical = ref<ReviewHistoricalMeasurements>()
@@ -159,6 +165,13 @@ watch(historicalReviewId, id => {
 onMounted(() => {
   void loadHistory()
   void restorePendingOutcomes()
+  if (fromTrend) {
+    void loadTrendReviewInput(String(route.query.snapshot || ''), String(route.query.demand))
+      .then(input => { if (!disposed) draft.value = input })
+      .catch(e => { if (!disposed) draftError.value = reviewError(e, '无法读取需求，请返回需求趋势重新选择。') })
+  } else if (!props.company && typeof route.query.review === 'string' && /^[0-9a-f-]{36}$/.test(route.query.review)) {
+    void openHistory(route.query.review)
+  }
 })
 onBeforeUnmount(() => {
   disposed = true
@@ -286,7 +299,9 @@ async function buildReview() {
   let saved: ReviewHistorySummary | undefined
   try {
     let registration: ReviewHistoryInput
-    if ('records' in input) {
+    if (draft.value) {
+      registration = draft.value
+    } else if ('records' in input) {
       if (!company || !snapshotId) throw new Error('客户档案版本不可用，请刷新后再试。')
       registration = { kind: 'archive', customerKey: company.key, company: company.name,
         snapshotId, inputVersion: company.inputVersion, title: input.title, demand }
@@ -339,7 +354,24 @@ async function buildReview() {
     <section v-else class="review-card review-input">
       <h2>技术初审</h2>
       <form @submit.prevent="buildReview">
-        <template v-if="company && selectedTopic">
+        <template v-if="fromTrend">
+          <router-link class="source-link" :to="{ name: 'customerInsights', query: { tab: 'trends' } }">返回需求趋势</router-link>
+          <p v-if="draftError" class="error" role="alert">{{ draftError }}</p>
+          <p v-else-if="!draft" role="status">正在读取技术要求…</p>
+          <template v-else>
+            <h3>{{ draft.company }}</h3>
+            <p class="muted">以下为该事项全部日期的技术要求。请核对原文，确认属于同一项目后生成初审。</p>
+            <div v-for="(entry, index) in draft.evidence" :key="index">
+              <small>{{ entry.date }} · {{ entry.kind === 'lead' ? '展会线索' : '营业报告' }} · {{ entry.sheet }} 第 {{ entry.row }} 行</small>
+              <details v-if="entry.context.length">
+                <summary>查看验证背景（不作为验收要求）</summary>
+                <p class="quote">{{ entry.context.join('\n') }}</p>
+              </details>
+              <p class="quote">{{ entry.excerpts.join('\n') }}</p>
+            </div>
+          </template>
+        </template>
+        <template v-else-if="company && selectedTopic">
           <div class="review-controls">
             <label>
               <span>选择已保存的需求</span>

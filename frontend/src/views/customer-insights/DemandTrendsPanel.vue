@@ -340,6 +340,10 @@ watch(filtered, () => {
             }}</span
             ><small>{{ rows[0].item.source.date || '日期不详' }}</small>
           </summary>
+          <router-link v-if="!preview && layer === 'technical' && rows[0].customerId && snapshot"
+            class="link" :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: snapshot.id, demand: rows[0].demandId } }">
+            核对需求并初审
+          </router-link>
           <article v-for="r in rows" :key="r.item.id">
             <b>{{ r.item.title }}</b> ·
             {{ layer === 'purchase' ? r.purchase : r.technical.grade + ' ' + r.technical.reason }}
