@@ -326,6 +326,7 @@ async function buildReview() {
         <template v-if="detail.company"> · {{ detail.company }}</template>
         <template v-if="detail.process"> · {{ detail.process === 'etching' ? '刻蚀' : '成膜' }}</template>
       </p>
+      <p v-if="detail.legacyProcess" class="muted">历史简版报告仅列出当时选用的资料。未列出实测值的指标可重新初审。</p>
       <details class="review-original" :open="!agentResult && !result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>
         <p class="quote">{{ detail.demand }}</p>
@@ -514,7 +515,7 @@ async function buildReview() {
             <tr v-for="record in history" :key="record.id">
               <th scope="row"><button type="button" class="source-link" :disabled="!!status || detailLoading" @click="openHistory(record.id)">{{ record.title }}</button></th>
               <td>{{ record.company || '—' }}</td>
-              <td>{{ reviewHistoryLabels[record.kind] }}</td>
+              <td>{{ reviewHistoryLabels[record.kind] }}{{ record.legacyProcess ? ' · 历史简版' : '' }}</td>
               <td><time :datetime="record.createdAt">{{ new Date(record.createdAt).toLocaleString('zh-CN') }}</time></td>
               <td>{{ record.status === 'pending' && unsaved.some(item => item.id === record.id) ? '结果待保存' : reviewHistoryLabels[record.status] }}</td>
             </tr>

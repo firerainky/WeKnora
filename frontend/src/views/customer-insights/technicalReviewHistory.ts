@@ -24,7 +24,8 @@ export type ReviewHistoryOutcome =
 
 export type ReviewArchiveSource = Pick<ArchiveSnapshot, 'files' | 'leadFileId'>
 export type ReviewHistorySummary = Omit<ReviewSubject, 'demand'> & {
-  kind: ReviewHistoryInput['kind']
+  kind: ReviewHistoryInput['kind'] | 'demand'
+  legacyProcess?: boolean
   customerKey: string | null
   id: string
   createdAt: string
@@ -40,7 +41,7 @@ export type ReviewHistoryRecord = ReviewHistorySummary & {
 export type ReviewHistoryPage = { records: ReviewHistorySummary[]; more: boolean }
 
 export const reviewHistoryLabels = {
-  archive: '客户档案', manual: '手动录入',
+  archive: '客户档案', demand: '需求分析', manual: '手动录入',
   pending: '待完成', completed: '已完成', partial: '部分完成', failed: '生成失败', interrupted: '已中断',
 }
 
