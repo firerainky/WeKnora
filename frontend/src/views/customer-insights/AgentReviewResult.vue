@@ -133,8 +133,8 @@ function open(citation: Citation) {
       </tbody>
     </table>
     <section v-if="!device && result.background?.length" class="sources">
-      <h3>相关资料 · 不计入实测</h3>
-      <small>以下为资料摘要，点击编号查看原文。</small>
+      <h3>技术背景与研发线索</h3>
+      <small>这些资料说明已有的工艺研究或观察结果，单凭这些信息无法判断指标是否达标。点击编号查看原文。</small>
       <p v-for="(item, index) in result.background" :key="index">
         <strong>{{ item.grade === 'C' ? '技术背景' : '研发线索' }}</strong>　{{ item.reason }}
         <button class="index" @click="open(item.citation)">[{{ numberOf(item.citation) }}]</button>

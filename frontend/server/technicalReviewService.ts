@@ -38,7 +38,7 @@ async function reviewPassages(principal: Principal, hits: KnowledgeReferenceLike
 }
 
 type Run = Awaited<ReturnType<typeof specialists>>
-type Finding = { reviewReason?: string; unassessed?: boolean; id: string; metric: string; kind: 'measurement'|'background'|'lead'; applicability?: Metric['comparisons'][number]['comparability']; raw: string; reason: string
+type Finding = { reviewReason?: string; id: string; metric: string; kind: 'measurement'|'background'|'lead'; applicability?: Metric['comparisons'][number]['comparability']; raw: string; reason: string
   citation: Citation; model: string | null; ref: KnowledgeReferenceLike; group: Group }
 type Metric = AgentReview['metrics'][number]
 
@@ -68,10 +68,9 @@ export function mentions(text: string, material: string) {
 async function retrieve(principal: Principal, run: Run, ids: string[], group: Group, notices: Set<string>) {
   const queries = await run('search', { group }, value => {
     if (!Array.isArray(value.queries) || !value.queries.length || value.queries.some(q => typeof q !== 'string' || !q.trim())) throw Error('缺少检索词')
-    return value.queries.slice(0, 2) as string[]
+    return value.queries.slice(0, 3) as string[]
   })
-  const base = [group.material, group.process, ...group.metrics.map(m => m.name)].join(' ').normalize('NFKC')
-  const batches = await Promise.all([...new Set([base, ...queries])].flatMap(query => ids.map(async id => {
+  const batches = await Promise.all([...new Set(queries)].flatMap(query => ids.map(async id => {
     try {
       const { data } = await upstreamJSON('/knowledge-search', principal.headers, {
         query: query.slice(0, 440), knowledge_base_ids: [id], match_count: 6,
@@ -146,9 +145,6 @@ async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, no
       const citation: Citation = { chunk_id: ref.id!, quote, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
       findings.push({ id: '', metric: row.metric, kind: row.kind, reason: row.reason, raw, model, citation, ref, group })
     }
-    if (!findings.length && passages.length && !last) {
-      throw Error('重新检查材料与工艺相关的正文。没有实测时，形貌描述、工艺对比、会议课题仍可作为background或lead引用，请摘录原文短句。确实无关才返回空数组。')
-    }
     if (invalid && !last) throw Error('请逐字摘录短句，禁止省略、拼接，核对source和metric编号，raw须包含于quote。')
     if (invalid) notices.add('有候选资料未通过原文校验，已排除。')
     return findings
@@ -218,14 +214,6 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
     const refs = await retrieve(principal, run, ids, group, notices)
     const rows = await assess(group, refs, run, notices)
     findings.push(...rows)
-    // Give the reviewer a bounded, independent look at omitted literature.
-    // Such excerpts cannot be promoted to measurements.
-    if (!rows.length) {
-      for (const ref of refs.slice(0, 3)) {
-        const citation: Citation = { chunk_id: ref.id!, quote: ref.content!, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
-        findings.push({ id: '', metric: '', raw: '', kind: 'background', model: null, citation, ref, group, reason: '', unassessed: true })
-      }
-    }
   }
   findings.forEach((f,i) => { f.id = 'F' + (i+1) })
   const candidates = findings.map(({ ref, group, ...f }) => ({ ...f, material: group.material, process: group.process, context: ref.content }))
@@ -243,7 +231,6 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
       if (decision.supported) accepted.push({ ...f, applicability: decision.applicability, reviewReason: decision.reason })
     }
     const questions = value.questions.filter(q => typeof q === 'string' && q.trim() && supportedQuestion(q, input.demand)).slice(0,3)
-    if (!questions.length) questions.push('请在同一组样片上按需求原文逐项量测，并记录设备、工艺条件及统计口径。')
     return { accepted, questions: questions as string[] }
   })
   const references = [...new Map(accepted.map(({ ref }) => [ref.id, { id: ref.id, knowledge_id: ref.knowledge_id,

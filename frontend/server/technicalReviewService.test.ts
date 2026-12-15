@@ -69,6 +69,7 @@ test('platform provisions flat specialists, routes per group, retries only the f
     if (path === '/models') return ok([{ id: 'm', type: 'KnowledgeQA', status: 'active' }])
     if (path.endsWith('/hybrid-search')) return ok([])
     if (path === '/knowledge-search') {
+      assert.ok(groups.some(group => group.material === body.query), 'search must use planned queries')
       searched.add(body.knowledge_base_ids[0])
       return ok(body.knowledge_base_ids[0] === '0' ? chunks : [])
     }
@@ -81,13 +82,16 @@ test('platform provisions flat specialists, routes per group, retries only the f
       if (body.agent_id.endsWith('工艺专家')) assert.match(system, /measurement/)
       assert.equal(body.agent_enabled, false)
       assert.equal(body.web_search_enabled, false)
+      if (emptyFilm && body.agent_id === 'ULVAC 技术复核专家') {
+        assert.ok(data.candidates.every(c => c.process !== '成膜'), 'empty results must not create background candidates')
+      }
       const row = { metric: 'R1', source: 'E1', quote: chunks[0].content, raw: '1762 nm/min', kind: 'measurement', reason: '历史记录' }
       const responses = {
         'ULVAC 工艺需求解析专家': { decision: 'ready', subject: 'InP', goal: '速率≥2 μm/min', groups },
         'ULVAC 技术资料检索专家': { queries: [data.group?.material] },
         'ULVAC 刻蚀工艺专家': { rows: [row, { ...row, source: 'E3', quote: chunks[2].content, raw: '10 nm/min' }] },
         'ULVAC 成膜工艺专家': { rows: emptyFilm ? [] : [{ kind: 'background', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
-        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', supported, applicability, reason: '适用性复核' }, { id: 'F2', supported: true, applicability: 'unknown', reason: '相关论文' }], questions: ['核对温度'] },
+        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', supported, applicability, reason: '适用性复核' }, { id: 'F2', supported: true, applicability: 'unknown', reason: '相关论文' }], questions: emptyFilm ? [] : ['核对温度'] },
       }
       const final_content = body.agent_id === 'ULVAC 刻蚀工艺专家' && calls++ ? '{"rows":[]}' : JSON.stringify(responses[body.agent_id])
       return new Response('data: ' + JSON.stringify({ response_type: 'complete', data: { final_content } }) + '\n\n')
@@ -112,10 +116,11 @@ test('platform provisions flat specialists, routes per group, retries only the f
   assert.ok(validate(result.report), JSON.stringify(validate.errors))
   emptyFilm = true
   calls = 0
-  const recovered = await generateAgentReview(principal, { demand, title: 'test' })
-  assert.equal(recovered.stages?.filter(s => s.name === '成膜工艺专家').length, 2)
-  assert.equal(recovered.background?.[0].citation.quote, chunks[1].content)
-  assert.equal(recovered.report.metrics[1].comparisons.length, 0)
+  const noFilmEvidence = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.equal(noFilmEvidence.stages?.filter(s => s.name === '成膜工艺专家').length, 1)
+  assert.deepEqual(noFilmEvidence.background, [])
+  assert.deepEqual(noFilmEvidence.report.questions, [])
+  assert.equal(noFilmEvidence.report.metrics[1].comparisons.length, 0)
   for (const [level, expected] of [['incompatible','verify'], ['unknown','verify'], ['comparable','not_met']]) {
     calls = 0
     applicability = level
