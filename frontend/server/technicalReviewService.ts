@@ -1,6 +1,6 @@
 import { previousChars, prioritize } from './reviewEvidence'
 import { isOriginalEvidence, splitSearchHit } from './technicalReviewAgent'
-import { parseIntake, specialists, type Group, type ReviewRequest } from './reviewSpecialists'
+import { customerContext, parseIntake, specialists, type Group, type ReviewRequest } from './reviewSpecialists'
 import { compare, reviewConclusion, supportedQuestion } from '../src/views/customer-insights/reviewComparison'
 import type { AgentReview, AgentResult, ReviewValue, Citation } from '../src/views/customer-insights/agentReview'
 import { upstreamJSON, selectLibrary, RequestError, type Principal } from './insightsClient'
@@ -262,7 +262,7 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
   }
   findings.forEach((f,i) => { f.id = 'F' + (i+1) })
   const candidates = findings.map(({ ref, group, ...f }) => ({ ...f, material: group.material, process: group.process, context: ref.content }))
-  const { accepted, questions } = await run('audit', { demand: input.demand, groups, candidates }, (value, last) => {
+  const { accepted, questions } = await run('audit', { demand: input.demand, groups, candidates, ...customerContext(input) }, (value, last) => {
     if (!Array.isArray(value.decisions) || !Array.isArray(value.questions)) throw Error('缺少复核结果')
     const accepted: Finding[] = []
     for (const f of findings) {

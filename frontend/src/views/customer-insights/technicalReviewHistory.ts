@@ -17,7 +17,7 @@ export type TrendReviewInput = ReviewSubject & {
   customerKey?: never; process?: never
 }
 export type ReviewHistoryInput = TrendReviewInput | ReviewSubject & (
-  | { kind: 'archive'; customerKey: string; snapshotId: string; inputVersion: string; process?: never }
+  | { kind: 'archive'; customerKey: string; snapshotId: string; inputVersion: string; topicKey: string; supplement: string; process?: never }
   | { kind: 'manual'; customerKey?: never; process?: ProcessKind }
 )
 export type ReviewHistoryOutcome =
@@ -40,6 +40,8 @@ export type ReviewHistoryRecord = ReviewHistorySummary & {
   demand: string
   process: ProcessKind | null
   outcome: ReviewHistoryOutcome | null
+  supplement?: string
+  customerEvidence?: import('./customerTechnicalReview').CustomerEvidence
   linkedDemand?: string
   linkedSnapshot?: string
   archiveSource: ReviewArchiveSource | null
@@ -56,6 +58,14 @@ const path = `${archivePath}/technical-reviews`
 export async function loadTrendReviewInput(snapshot: string, demand: string) {
   const query = new URLSearchParams({ snapshot, demand })
   return (await get<{ data: TrendReviewInput }>(archivePath + '/trends/review-input?' + query)).data
+}
+
+export type TopicReview = Pick<ReviewHistorySummary, 'id' | 'status' | 'createdAt'> & {
+  customerKey: string; topicKey: string; inputVersion: string
+}
+export async function listTopicReviews(snapshotId: string) {
+  const query = new URLSearchParams({ archiveSnapshot: snapshotId })
+  return (await get<{ data: TopicReview[] }>(`${path}?${query}`)).data
 }
 
 export async function listTechnicalReviews(customer?: string, before?: string) {

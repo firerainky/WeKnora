@@ -1,3 +1,4 @@
+import { archiveReviewInput } from './archiveReviewInput'
 import { reviewInsights, type LinkedReview } from './reviewInsights'
 import { trendReviewInput } from './trendReviewInput'
 import { backend, upstream, upstreamJSON, selectLibrary, readAnswer, RequestError, type Headers, type Library, type Principal } from './insightsClient'
@@ -604,7 +605,7 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryS
     typeof input.demand !== 'string' || !input.demand.trim() || input.demand.length > 30000 ||
     typeof input.title !== 'string' || !input.title.trim() || input.title.length > 300 ||
     typeof input.company !== 'string' || input.company.length > 300 ||
-    (input.process !== undefined && (input.kind === 'archive' || !['etching', 'deposition'].includes(input.process))) ||
+    (input.kind === 'archive' ? input.process !== undefined : input.process !== undefined && !['etching', 'deposition'].includes(input.process)) ||
     (input.kind === 'archive' ? typeof input.customerKey !== 'string' || !input.customerKey : input.customerKey !== undefined)) {
     throw new RequestError(400, '技术评估需求格式无效')
   }
@@ -613,10 +614,8 @@ async function createTechnicalReview(principal: Principal, input: ReviewHistoryS
     requireArchiveLibraries(principal.libraries)
     const { rows } = await pool.query('SELECT snapshot FROM customer_archive_publications WHERE scope=$1', [scope])
     const snapshot: ArchiveSnapshot | undefined = rows[0]?.snapshot
-    const company = snapshot?.companies.find(company => company.key === input.customerKey)
-    if (!snapshot || snapshot.id !== input.snapshotId || !company || company.inputVersion !== input.inputVersion) {
-      throw new RequestError(409, '客户档案已更新，请刷新后再试')
-    }
+    if (!snapshot) throw new RequestError(409, '客户档案已更新，请刷新后再试')
+    input = archiveReviewInput(snapshot, input)
     archiveSource = { files: snapshot.files, leadFileId: snapshot.leadFileId }
   }
   const intake = await parseIntake(principal, input)
@@ -733,6 +732,17 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
   const { scope } = principal
   if (!id && req.method === 'POST') return json(res, 201, await createTechnicalReview(principal, await readBody(req)))
   if (!id && req.method === 'GET') {
+    const archiveSnapshot = url.searchParams.get('archiveSnapshot')
+    if (archiveSnapshot) {
+      requireArchiveLibraries(principal.libraries)
+      const { rows } = await pool.query(`SELECT DISTINCT ON (input->>'customerKey',input->>'topicKey')
+        id, created_at AS "createdAt", input->>'customerKey' AS "customerKey", input->>'topicKey' AS "topicKey",
+        input->>'inputVersion' AS "inputVersion", COALESCE(outcome->>'status','pending') AS status
+        FROM customer_technical_reviews WHERE scope=$1 AND input->>'kind'='archive'
+        AND input->>'snapshotId'=$2 AND input ? 'topicKey'
+        ORDER BY input->>'customerKey',input->>'topicKey',created_at DESC,id DESC`, [scope, archiveSnapshot])
+      return json(res, 200, rows)
+    }
     const before = url.searchParams.get('before')
     const customer = url.searchParams.get('customer')
     const canReadArchive = [sourceNames.leads, sourceNames.reports].every(name =>
@@ -749,6 +759,8 @@ async function technicalReviewHistory(req: IncomingMessage, res: ServerResponse,
   if (id && req.method === 'GET') {
     const { rows } = await pool.query(`SELECT ${reviewSummaryColumns}, input->>'demand' AS demand, input->>'process' AS process,
       CASE WHEN input ? 'customerId' THEN input->>'demandId' END AS "linkedDemand", input->>'snapshotId' AS "linkedSnapshot",
+      CASE WHEN input->>'kind'='archive' THEN input->'customerEvidence' END AS "customerEvidence",
+      CASE WHEN input->>'kind'='archive' THEN input->>'supplement' END AS supplement,
       archive_source AS "archiveSource", workbook_source IS NOT NULL AS "workbookSaved", outcome
       FROM customer_technical_reviews WHERE scope=$1 AND id=$2`, [scope, id])
     if (!rows.length) return json(res, 404, '未找到评估记录')

@@ -151,14 +151,27 @@ export async function specialists(principal: Principal, stages: Stage[]) {
 export type Group = { process: '刻蚀'|'成膜'; material: string; conditions: string[]
   metrics: { id: string; name: string; quote: string; raw: string }[] }
 export type Intake = { groups: Group[]; stages: Stage[] }
-export type ReviewRequest = { title: string; demand: string; process?: ProcessKind; intake?: Intake }
+export type ReviewRequest = {
+  kind?: string
+  customerEvidence?: import('../src/views/customer-insights/customerTechnicalReview').CustomerEvidence
+  title: string; demand: string; process?: ProcessKind; intake?: Intake
+}
 
-export async function parseIntake(principal: Principal, { demand, process }: ReviewRequest): Promise<Intake> {
+export function customerContext({ kind, customerEvidence }: ReviewRequest) {
+  if (kind !== 'archive' || !customerEvidence?.length) return {}
+  return {
+    customerEvidence,
+    scope: '仅评估demand所选事项。customerEvidence是关联沟通原文，仅供核对对象、工序和条件。其他项目、报价、我方实绩、竞品值或计划均不能充当客户目标或实测证据。客户指标仅可逐字引用demand。',
+  }
+}
+
+export async function parseIntake(principal: Principal, input: ReviewRequest): Promise<Intake> {
+  const { demand, process } = input
   const stages: Stage[] = []
   let groups: Group[] = []
   const refusal = await screenDemand(demand, async () => {
     const run = await specialists(principal, stages)
-    return run('intake', { demand, process }, result => {
+    return run('intake', { demand, process, ...customerContext(input) }, result => {
       if (result.decision === 'ready') {
         let n = 0
         if (!Array.isArray(result.groups) || !result.groups.length) throw Error('需要工艺分组')

@@ -53,18 +53,19 @@ export function reviewSourceExcerpt(activity: CustomerActivity) {
     .filter(Boolean).join('\n')
 }
 
-type ReviewTopic = { key: string; title: string; conditions: string[]; records: CustomerActivity[] }
+export type ReviewTopic = { key: string; progress?: string; question: string; title: string; conditions: string[]; records: CustomerActivity[] }
 
 export function reviewTopics(company: ArchivedCompany): ReviewTopic[] {
   const byId = new Map(buildCustomerProfile(company).activities.map(activity => [activity.id, activity]))
   return company.demands.map((demand, index) => ({
     key: `demand:${index}`,
     title: demand.title,
+    progress: demand.progress, question: demand.question,
     conditions: demand.conditions,
     records: unique(demand.source_ids).flatMap(id => {
       const activity = byId.get(id)
       return activity ? [activity] : []
-    }),
+    }).sort((a,b) => b.date.localeCompare(a.date)),
   }))
 }
 
@@ -79,15 +80,57 @@ export function hasConcreteReviewCondition(text: string) {
 
 const missingCondition = '需补充至少一项可对照的技术指标或具体技术问题，例如目标刻蚀深度、均匀性指标或已观察到的工艺缺陷。'
 
+// Readiness guides navigation only. The intake specialist still checks the actual request.
+const improvement = /残留|残胶|裂纹|剥落|腐蚀|剥离不良|剥離|残渣|残り|residue|(?:提升|改善|提高|降低|向上|低減).{0,10}(?:速率|速度|均匀性|损伤|粗糙度)|(?:速率|速度|均匀性|损伤|粗糙度).{0,10}(?:提升|改善|提高|降低|向上|低減)/i
+const supportedProcess = /刻[蚀蝕]|[蚀蝕]刻|成膜|镀膜|沉积|蒸发|蒸镀|溅射|外延生长|侧壁角度|膜厚|エッチング|スパッタ|etch|sputter|deposition|\b(?:ALD|PVD|CVD|PECVD|ICP|RIE)\b/i
+const business = /报价|询价|议价|价格|采购|招标|投标|订单|交货|交期|合同|预算|付款|商务|交涉|見積|発注/
+const processProblem = (s: string) => improvement.test(s) || hasConcreteReviewCondition(s)
+
+export function followUpSignals(topic: ReviewTopic) {
+  const text = [reviewDemandText(topic), topic.progress].join('\n')
+  return {
+    business: business.test(text),
+    validation: /打样|送样|样片|验证|试制|试验|实测|试样|试作|試作|評価|demo/i.test(text),
+    multiple: topic.records.length > 1,
+  }
+}
+
+export function demandRoute(topic: ReviewTopic) {
+  const text = reviewDemandText(topic)
+  if (!reviewBlocker(topic)) return '可评估'
+  if (processProblem(text) || /打样|验证|试制|送样|样片|测试|不良|故障|污染|剥落|改造/.test(text)) return '待补充'
+  if (followUpSignals(topic).business) return '商务跟进'
+  if (/兴趣|关注|调研|索取|资料|了解|咨询|意向/.test(text)) return '市场关注'
+  return '待补充'
+}
+
 export function reviewBlocker(input: ReviewTopic | ManualRequirement): string {
   if ('records' in input) {
     if (!input.records.length) return '这条已保存需求缺少关联的线索或营业报告原文。'
-    if (!hasConcreteReviewCondition([input.title, ...input.conditions].join('\n'))) return missingCondition
-    return input.records.slice(0, 8).some(record => hasConcreteReviewCondition(reviewSourceExcerpt(record)))
+    const text = reviewDemandText(input)
+    if (!processProblem(text)) return missingCondition
+    if (!supportedProcess.test(text)) return '请确认需要评估的刻蚀或成膜工序及加工对象。'
+    return input.records.some(record => processProblem(sourceText(record)))
       ? '' : '已保存需求的关联原文里缺少可核对的技术条件。'
   }
   return hasConcreteReviewCondition(input.text) ? '' : missingCondition
 }
+
+export function sourceText(record: CustomerActivity) {
+  const row = record.source
+  const fields = 'notes' in row
+    ? [['线索原文',row.notes], ['领域',row.field], ['产品',row.products.join('、')]]
+    : [['详情',row.details], ['问题',row.issues], ['目的',row.purpose], ['结论',row.conclusion], ['应用',row.application], ['型号',row.model]]
+  return fields.filter(([,value]) => value?.trim()).map(([label,value]) => label + '　' + value).join('\n')
+}
+
+export function topicEvidence(topic: ReviewTopic) {
+  return topic.records.map(r => ({
+    sourceId: r.id, kind: r.kind, date: r.date, sheet: r.source.sheet, row: r.source.row, text: sourceText(r),
+  })).filter(e => e.text.trim())
+}
+
+export type CustomerEvidence = ReturnType<typeof topicEvidence>
 
 export function countReviewableDemands(company: ArchivedCompany) {
   return reviewTopics(company).filter(topic => !reviewBlocker(topic)).length

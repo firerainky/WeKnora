@@ -91,6 +91,7 @@ test('platform provisions flat specialists, routes per group, retries only the f
     if (path === '/sessions') return ok({ id: 'session' })
     if (path === '/knowledge-chat/session') {
       const { data, instructions } = JSON.parse(body.query)
+      if (data.customerEvidence) contextRoles.push(body.agent_id)
       assert.ok(!instructions.includes('measurement'))
       const system = agents.find(a => a.id === body.agent_id).config.system_prompt
       if (body.agent_id === 'ULVAC 技术复核专家') assert.match(system, /supported.*applicability/s)
@@ -123,7 +124,10 @@ test('platform provisions flat specialists, routes per group, retries only the f
     if (path.startsWith('/chunks/by-id/')) return ok(chunks.find(c => path.endsWith(c.id)))
     assert.fail(path)
   })
-  const result = await generateAgentReview(principal, { demand, title: 'test' })
+  const contextRoles: string[] = []
+  const customerEvidence = [{ sourceId: 's', kind: 'lead' as const, date: '2026-01-01', sheet: '展会', row: 1, text: '原文' }]
+  const result = await generateAgentReview(principal, { demand, title: 'test', kind: 'archive', customerEvidence })
+  assert.deepEqual(contextRoles, ['ULVAC 工艺需求解析专家', 'ULVAC 技术复核专家'])
   assert.deepEqual([...searched].sort(), ['0','1','2'])
   assert.equal(agents.length, 5)
   assert.equal(calls, 2)

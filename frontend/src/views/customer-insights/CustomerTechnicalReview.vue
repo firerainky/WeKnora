@@ -11,7 +11,7 @@ import type { EtchingWorkbookCase, EtchingWorkbookSource } from './etchingWorkbo
 import { type ReviewHistoricalMeasurements } from './reviewHistoricalMeasurements'
 import { comparisonSourceTarget, type ProcessKind } from './processComparison'
 import {
-  reviewBlocker, reviewDemandText, reviewSourceExcerpt, reviewTopics,
+  reviewBlocker, reviewDemandText, sourceText, reviewTopics, demandRoute,
   type ReviewReference,
 } from './customerTechnicalReview'
 import { buildTechnicalReviewRows, reviewEvidenceCondition } from './technicalReviewRows'
@@ -38,19 +38,22 @@ const emit = defineEmits<{
 }>()
 
 const topics = computed(() => props.company ? reviewTopics(props.company) : [])
-const topicKey = ref('')
-const selectedTopic = computed(() =>
+const route = useRoute()
+const supplement = ref('')
+const topicKey = ref(typeof route.query.topic === 'string' ? route.query.topic : '')
+const staleTopic = computed(() => !!props.company && !!route.query.topic &&
+  (route.query.snapshot !== props.snapshotId || !topics.value.some(t => t.key === route.query.topic)))
+const selectedTopic = computed(() => staleTopic.value ? undefined :
   topics.value.find(topic => topic.key === topicKey.value) ??
   topics.value.find(topic => !reviewBlocker(topic)) ?? topics.value[0],
 )
 const selectedConditions = computed(() => selectedTopic.value ? visibleDemandConditions(selectedTopic.value) : [])
 const selectedSources = computed(() => selectedTopic.value?.records.map(record => ({
   id: record.id,
-  label: `${record.kind === 'lead' ? '展会线索' : '营业报告'} · ${record.source.sheet} 第 ${record.source.row} 行`,
-  excerpt: reviewSourceExcerpt(record),
+  label: `${record.date || '未登记日期'} · ${record.kind === 'lead' ? '展会线索' : '营业报告'} · ${record.source.sheet} 第 ${record.source.row} 行`,
+  excerpt: sourceText(record),
   row: record.source,
 })) ?? [])
-const route = useRoute()
 const fromTrend = !props.company && typeof route.query.demand === 'string'
 const draft = ref<TrendReviewInput>()
 const draftError = ref('')
@@ -60,7 +63,8 @@ const manualProcess = ref<ProcessKind | ''>('')
 const reviewInput = computed(() => props.company ? selectedTopic.value : {
   company: manualCompany.value.trim(), text: manualText.value.trim(),
 })
-const ready = computed(() => fromTrend ? !!draft.value : props.company ? !!selectedSources.value.length : !!manualText.value.trim())
+const ready = computed(() => fromTrend ? !!draft.value : props.company ? !!selectedSources.value.length &&
+  !!selectedTopic.value && (demandRoute(selectedTopic.value) !== '商务跟进' || !!supplement.value.trim()) : !!manualText.value.trim())
 const latest = ref<ReviewHistoryOutcome>()
 const latestId = ref('')
 const historical = ref<ReviewHistoricalMeasurements>()
@@ -156,7 +160,8 @@ function clearResult() {
   previewError.value = ''
 }
 
-watch([() => selectedTopic.value?.key, manualCompany, manualText, manualProcess], clearResult)
+watch(topicKey, () => { supplement.value = '' }, { flush: 'sync' })
+watch([() => selectedTopic.value?.key, supplement, manualCompany, manualText, manualProcess], clearResult)
 watch(historicalReviewId, id => {
   historical.value = undefined
   expandedRow.value = ''
@@ -169,7 +174,7 @@ onMounted(() => {
     void loadTrendReviewInput(String(route.query.snapshot || ''), String(route.query.demand))
       .then(input => { if (!disposed) draft.value = input })
       .catch(e => { if (!disposed) draftError.value = reviewError(e, '无法读取需求，请返回需求分析重新选择。') })
-  } else if (!props.company && typeof route.query.review === 'string' && /^[0-9a-f-]{36}$/.test(route.query.review)) {
+  } else if (typeof route.query.review === 'string' && /^[0-9a-f-]{36}$/.test(route.query.review)) {
     void openHistory(route.query.review)
   }
 })
@@ -220,6 +225,7 @@ async function openHistory(id: string) {
   try {
     const record = await readTechnicalReview(id)
     if (disposed) return
+    if (props.company && record.customerKey !== props.company.key) throw new Error('评估记录不属于当前客户。')
     detail.value = record
     await nextTick()
     detailHeading.value?.focus()
@@ -295,7 +301,7 @@ async function buildReview() {
   const controller = new AbortController()
   request = controller
   status.value = '正在判断是否具备评估条件…'
-  const demand = reviewDemandText(input)
+  const demand = [reviewDemandText(input), supplement.value.trim()].filter(Boolean).join('\n')
   let saved: ReviewHistorySummary | undefined
   try {
     let registration: ReviewHistoryInput
@@ -304,7 +310,7 @@ async function buildReview() {
     } else if ('records' in input) {
       if (!company || !snapshotId) throw new Error('客户档案版本不可用，请刷新后再试。')
       registration = { kind: 'archive', customerKey: company.key, company: company.name,
-        snapshotId, inputVersion: company.inputVersion, title: input.title, demand }
+        snapshotId, inputVersion: company.inputVersion, topicKey: input.key, supplement: supplement.value.trim(), title: input.title, demand }
     } else {
       registration = { kind: 'manual', company: input.company, title: demand.split('\n', 1)[0].trim().slice(0, 80), demand, process }
     }
@@ -333,6 +339,7 @@ async function buildReview() {
 
 <template>
   <div class="review-page">
+    <RouterLink v-if="route.query.from === 'list'" class="source-link" :to="{name:'customerInsights',query:{tab:'trends',view:'list'}}">返回档案需求清单</RouterLink>
     <section v-if="detail" class="review-card" aria-labelledby="review-detail-heading">
       <button type="button" class="source-link" @click="detail = undefined; previewError = ''">返回技术评估列表</button>
       <h2 id="review-detail-heading" ref="detailHeading" tabindex="-1">{{ detail.title }}</h2>
@@ -347,6 +354,11 @@ async function buildReview() {
       <details class="review-original" :open="!agentResult && !result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>
         <p class="quote">{{ detail.demand }}</p>
+        <p v-if="detail.supplement" class="muted">其中本次补充的内容为「{{ detail.supplement }}」</p>
+        <div v-for="source in detail.customerEvidence" :key="source.sourceId" class="selected-demand-source">
+          <strong>{{ source.date }} · {{ source.kind === 'lead' ? '展会线索' : '营业报告' }} · {{ source.sheet }} 第 {{ source.row }} 行</strong>
+          <p class="quote">{{ source.text }}</p>
+        </div>
       </details>
       <p v-if="detail.outcome?.status === 'failed'" class="error">{{ detail.outcome.error }}</p>
       <p v-else-if="detail.status === 'pending'" class="muted">{{ shownOutcome ? '下方结果保存在此浏览器，等待写入历史。' : '需求已登记，结果尚未写入。' }}</p>
@@ -378,12 +390,12 @@ async function buildReview() {
             <label>
               <span>选择已保存的需求</span>
               <select :value="selectedTopic.key" @change="topicKey = ($event.target as HTMLSelectElement).value">
-                <option v-for="topic in topics" :key="topic.key" :value="topic.key">{{ topic.title }}{{ reviewBlocker(topic) ? '（待补充）' : '' }}</option>
+                <option v-for="topic in topics" :key="topic.key" :value="topic.key">{{ topic.title }}（{{ demandRoute(topic) }}）</option>
               </select>
             </label>
           </div>
           <section class="selected-demand" aria-labelledby="selected-demand-heading">
-            <h2 id="selected-demand-heading">需求内容</h2>
+            <h2 id="selected-demand-heading">{{ selectedTopic.title }}</h2>
             <ul v-if="selectedConditions.length">
               <li v-for="condition in selectedConditions" :key="condition">{{ condition }}</li>
             </ul>
@@ -396,7 +408,16 @@ async function buildReview() {
               </div>
             </details>
           </section>
+          <label class="manual-text">
+            <span>补充技术要求{{ demandRoute(selectedTopic) === '商务跟进' ? '（必填）' : '（选填）' }}</span>
+            <span v-if="reviewBlocker(selectedTopic)" class="muted">{{ reviewBlocker(selectedTopic) }}</span>
+            <span v-if="selectedTopic.question" class="muted">待确认　{{ selectedTopic.question }}</span>
+            <textarea v-model="supplement" :maxlength="Math.max(0,30000-reviewDemandText(selectedTopic).length-1)" rows="3"
+              placeholder="填写已确认的材料、工艺目标或缺陷。补充内容只保存在本次评估中。" />
+          </label>
+          <p class="muted">评估时将附上关联原文供核对。其他项目和我方历史实绩不作为本次要求。</p>
         </template>
+        <p v-else-if="staleTopic" role="alert">该需求已更新，请返回客户档案重新选择。</p>
         <p v-else-if="company" class="muted">该客户档案暂无已保存的需求。</p>
         <template v-else>
           <div class="review-controls">
@@ -413,6 +434,7 @@ async function buildReview() {
               </select>
             </label>
           </div>
+          <RouterLink class="source-link" :to="{name:'customerInsights',query:{tab:'trends',view:'list'}}">从客户档案选择需求 →</RouterLink>
           <label class="manual-text">
             <span>需求原文</span>
             <textarea v-model="manualText" required maxlength="30000" rows="6"

@@ -785,7 +785,17 @@ onBeforeUnmount(() => {
 
       <template v-else-if="activeTab === 'trends'">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
-        <DemandTrendsPanel :state="trends" :loading="trendsLoading" :starting="trendsStarting" :error="trendsError"
+        <nav class="analysis-tabs" aria-label="需求分析视图">
+          <RouterLink :aria-current="route.query.view !== 'list' ? 'page' : undefined" :to="{name:'customerInsights',query:{tab:'trends'}}">需求趋势</RouterLink>
+          <RouterLink :aria-current="route.query.view === 'list' ? 'page' : undefined" :to="{name:'customerInsights',query:{tab:'trends',view:'list'}}">档案需求清单</RouterLink>
+        </nav>
+        <section v-if="route.query.view === 'list'" class="ucip-panel card">
+          <p v-if="archiveError" role="alert">{{ archiveError }}</p>
+          <CustomerDemandTable v-if="archive.snapshot" directory :key="archive.snapshot.id" :snapshot-id="archive.snapshot.id"
+            :companies="companies" @source="openArchivedRow" />
+          <p v-else>{{ archiveLoading ? '正在读取客户档案…' : '请先在客户档案中生成档案。' }}</p>
+        </section>
+        <DemandTrendsPanel v-else :state="trends" :loading="trendsLoading" :starting="trendsStarting" :error="trendsError"
           :lead-count="leadCustomerCount" @start="startTrends" @source="openTrendRow" />
       </template>
       <template v-else-if="activeTab === 'research'">
@@ -1034,12 +1044,10 @@ onBeforeUnmount(() => {
           <div v-if="customerTab === 'profile'" class="profile-content">
             <section class="ucip-panel card">
               <CustomerDemandTable
-                :key="selectedCompany.key"
-                :demands="selectedCompany.demands"
-                :leads="selectedCompany.leads"
-                :reports="selectedCompany.reports"
+                v-if="archive.snapshot"
+                :key="JSON.stringify([archive.snapshot.id,selectedCompany.key])"
+                :companies="[selectedCompany]" :snapshot-id="archive.snapshot.id"
                 @source="openArchivedRow"
-                @report="openArchivedRow"
               />
             </section>
             <section class="ucip-panel card">
@@ -1077,7 +1085,7 @@ onBeforeUnmount(() => {
             </section>
           </div>
           <CustomerTechnicalReview v-else-if="customerTab === 'review'"
-            :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}`"
+            :key="`${auth.effectiveTenantId}:${auth.currentUserId}:${archive.snapshot?.id}:${selectedCompany.key}:${selectedCompany.inputVersion}:${route.fullPath}`"
             :company="selectedCompany" :snapshot-id="archive.snapshot?.id"
             :sources-loading="isLoading" @customer-source="openArchivedRow" @capability-source="openEvidence" @workbook-source="openEtchingWorkbookRow" @historical-source="openReviewSource" />
           <section v-else class="ucip-panel card">
@@ -1212,6 +1220,9 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .tabs button[aria-current], .topic-list button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+.analysis-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px }
+.analysis-tabs a { text-decoration:none; color:var(--muted); padding:7px 14px; border-radius:7px; font-weight:600 }
+.analysis-tabs a[aria-current] { background:var(--ucip-tint);color:var(--ucip-accent) }
 .card { padding: clamp(14px, 2vw, 24px); }
 .card h2 { margin: 0 0 8px; font-size: 21px; }
 .card h3 { margin: 0 0 8px; font-size: 16px; }
