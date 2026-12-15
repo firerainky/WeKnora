@@ -271,3 +271,14 @@ test('new reports require a concise single-line title distinct from the summary'
     assert.throws(() => parse(report), /格式错误/)
   }
 })
+
+test('generated summaries cannot serve as measurement citations', () => {
+  for (const type of ['summary', 'table_summary', 'image_caption']) {
+    assert.throws(() => parseAgentReview(JSON.stringify(example), demand, refs.map(r => ({ ...r, chunk_type: type }))), /无法核对引用/)
+  }
+})
+
+test('separate source documents cannot be folded into one experiment', () => {
+  const sources = refs.map(r => r.id.endsWith('image') ? { ...r, knowledge_id: 'other' } : r)
+  assert.throws(() => parseAgentReview(JSON.stringify(example), demand, sources), /不同文档/)
+})

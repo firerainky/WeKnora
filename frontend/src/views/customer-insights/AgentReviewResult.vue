@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { numericalNote, reviewConclusion } from './reviewComparison'
 import { computed, ref } from 'vue'
 import { resolveReferenceSource, type ReferenceSourceTarget } from '@/utils/referenceSources'
 import { deviceLabels, metricLabels, type AgentResult, type Citation } from './agentReview'
@@ -28,15 +29,28 @@ const rows = computed(() => report.value.metrics.flatMap(metric => {
     .map(c => ({ ...c, sample: cases.value.get(c.case_id) }))
   return [{ ...metric, comparisons, status: match?.status ?? metric.status }]
 }))
-// A generated summary can contradict the verified rows. Derive the headline from the selected evidence.
-const headline = computed(() => {
-  const outside = rows.value.filter(row => row.status === 'not_met' && row.comparisons.length && row.comparisons.every(c =>
-    c.comparability === 'comparable' && c.evidence_type === 'measurement' && c.observed?.kind === 'number' && c.numeric_relation === 'outside'))
-  if (outside.length) return outside.map(row => [label(row.scope_id), row.name].filter(Boolean).join(' ')).join('、') + '的实测值均未达到目标。'
-  const missing = rows.value.filter(row => row.status === 'no_evidence')
-  if (missing.length) return missing.map(row => [label(row.scope_id), row.name].filter(Boolean).join(' ')).join('、') + '暂无对应资料。'
-  return device.value?.summary ?? report.value.summary
+const references = computed(() => new Map(props.result.references.map(r => [r.id, r])))
+function generated(c: Citation) {
+  return ['summary', 'table_summary', 'image_caption'].includes(references.value.get(c.chunk_id)?.chunk_type || '')
+}
+const headline = computed(() => reviewConclusion(rows.value) ||
+  (rows.value.length && rows.value.every(m => m.status === 'met')
+    ? '各指标分别有达标实测，是否在同一案例中同时满足请查看设备综合评估。'
+    : device.value?.summary ?? report.value.summary))
+const sources = computed(() => {
+  const comparisons = rows.value.flatMap(m => m.comparisons)
+  const citations = [...comparisons.flatMap(c => c.citations), ...comparisons.flatMap(c => c.sample?.citations ?? [])]
+  return [...new Set(citations.map(c => c.chunk_id))].map((id, index) => {
+    const ref = references.value.get(id)
+    const matches = citations.filter(c => c.chunk_id === id)
+    const quotes = [...new Set(matches.map(c => c.quote).filter((q): q is string => !!q))]
+    return { id, number: index + 1, title: ref?.knowledge_filename || ref?.knowledge_title || '原始资料',
+      citation: matches[0], quotes: quotes.filter(q => !quotes.some(other => other !== q && other.includes(q))) }
+  })
 })
+function numberOf(c: Citation) {
+  return sources.value.find(s => s.id === c.chunk_id)?.number
+}
 function open(citation: Citation) {
   const target = resolveReferenceSource(props.result.references, { chunkId: citation.chunk_id, anchorText: citation.quote || '' })
   if (target) emit('source', target)
@@ -55,27 +69,31 @@ function open(citation: Citation) {
         · {{ deviceLabels[item.assessment] }} · {{ item.metric_results.filter(r => r.status === 'met').length }}/{{ item.metric_results.length }} 项已证实满足
       </button>
     </nav>
-    <p>{{ headline }}</p>
+    <p class="conclusion">{{ headline }}</p>
     <table v-if="rows.length">
-      <thead><tr><th>指标</th><th>要求</th><th>资料值</th><th>判断</th></tr></thead>
+      <thead><tr><th>指标</th><th>要求</th><th>资料值与出处</th><th>判断</th></tr></thead>
       <tbody>
         <template v-for="row in rows" :key="row.id">
-          <tr>
+          <tr class="metric">
             <th scope="row">
               <button :aria-expanded="expanded === row.id" @click="expanded = expanded === row.id ? '' : row.id">
                 <small v-if="!device && label(row.scope_id)" class="scope">{{ label(row.scope_id) }}</small>
                 {{ expanded === row.id ? '▾' : '▸' }} {{ row.name }}
-                <small v-if="row.original_term !== row.name">{{ row.original_term }}</small>
+                <small v-if="row.original_term !== row.name && row.original_term !== row.quote">{{ row.original_term }}</small>
               </button>
             </th>
-            <td>{{ ratio(row.basis, row.target?.raw || row.quote) }}{{ row.target?.raw || row.quote }}</td>
-            <td>
-              <div v-for="c in row.comparisons" :key="c.id">
+            <td data-label="要求">{{ ratio(row.basis, row.target?.raw || row.quote) }}{{ row.target?.raw || row.quote }}</td>
+            <td data-label="资料值与出处">
+              <div v-for="c in row.comparisons" :key="c.id" class="reading">
                 <small v-if="!device">{{ c.sample?.model }}</small> {{ ratio(c.basis, c.observed?.raw) }}{{ c.observed?.raw || '未量化' }}
+                <button v-for="(citation, i) in c.citations" :key="i" class="index" type="button"
+                  :aria-label="row.name + ' 查看原文 ' + numberOf(citation)" @click="open(citation)">[{{ numberOf(citation) }}]</button>
+                <small v-if="c.citations.some(generated)" class="note">自动摘要，需核对原件</small>
+                <small v-else class="note">{{ numericalNote(row.target, c) }}</small>
               </div>
               <template v-if="!row.comparisons.length">—</template>
             </td>
-            <td :class="row.status">{{ metricLabels[row.status] }}</td>
+            <td data-label="判断" :class="row.status">{{ metricLabels[row.status] }}</td>
           </tr>
           <tr v-if="expanded === row.id" class="evidence">
             <td colspan="4">
@@ -85,7 +103,7 @@ function open(citation: Citation) {
                 <strong>{{ [c.sample?.model, c.sample?.material, c.sample?.process, ...(c.sample?.conditions ?? [])].filter(Boolean).join(' · ') }}</strong>
                 {{ c.reason }}
                 <div v-for="(citation, i) in [...c.citations, ...(c.sample?.citations ?? [])]" :key="i">
-                  <button @click="open(citation)">{{ citation.kind === 'image' ? '查看原图' : '查看原文' }}</button>
+                  <button @click="open(citation)">[{{ numberOf(citation) }}] {{ citation.kind === 'image' ? '查看原图' : '查看原文' }}</button>
                   {{ citation.quote }}
                 </div>
               </div>
@@ -95,11 +113,22 @@ function open(citation: Citation) {
       </tbody>
     </table>
     <p v-for="(q, i) in questions" :key="i"><strong>待确认</strong>　{{ q.text }}</p>
+    <section v-if="sources.length" class="sources" aria-label="原文索引">
+      <h3>原文索引</h3>
+      <div v-for="source in sources" :key="source.id">
+        <button type="button" @click="open(source.citation)">[{{ source.number }}] {{ source.title }} ↗</button>
+        <small v-if="generated(source.citation)"> 自动摘要，需核对原件</small>
+        <details v-if="source.quotes.length">
+          <summary>查看引用片段</summary>
+          <p v-for="quote in source.quotes" :key="quote">{{ quote }}</p>
+        </details>
+      </div>
+    </section>
   </article>
 </template>
 
 <style scoped>
-article { min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); overflow-wrap: anywhere; }
+article { container-type: inline-size; min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); overflow-wrap: anywhere; }
 h2 { margin: 0 0 12px; font-size: 18px; }
 nav { display: flex; flex-wrap: wrap; gap: 8px; }
 button { background: transparent; border: 0; color: var(--teal); font: inherit; padding: 0; cursor: pointer; text-align: left; }
@@ -107,14 +136,28 @@ nav button { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--bord
 nav button[aria-pressed=true] { background: var(--teal); color: white; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 td, th { padding: 12px 6px; text-align: left; border-bottom: 1px solid var(--border); }
-.scope { display: block; }
+.scope, .note { display: block; }
+.index { font-weight: 600; padding: 2px 4px; text-decoration: underline; }
+.reading + .reading { margin-top: 8px; }
+.sources { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+.sources h3 { font-size: 15px; margin: 0 0 8px; }
+.sources details { margin: 4px 0 10px; font-size: 13px; }
+.sources summary { cursor: pointer; color: var(--muted); }
+.sources p { white-space: pre-wrap; }
+.conclusion, .reading, .sources { line-height: 1.6; }
 small { font-weight: 400; color: var(--muted); }
 .evidence { line-height: 1.9; background: var(--td-bg-color-secondarycontainer); }
 .evidence td > div + div { margin-top: 8px; }
 .met { color: var(--teal); }
 .not_met, .conflicting { color: var(--td-error-color); }
-@media (max-width: 600px) {
-  td, th { padding: 9px 3px; font-size: 13px; }
-  small { display: block; }
+@container (max-width: 580px) {
+  table, tbody, tr, td, th { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .metric { padding: 10px 0; border-top: 1px solid var(--border); }
+  .metric th, .metric td { border: 0; padding: 4px 0; }
+  .metric td { display: grid; grid-template-columns: 7em minmax(0, 1fr); font-size: 14px; }
+  .metric td::before { content: attr(data-label); color: var(--muted); grid-row: 1; }
+  .metric .reading { grid-column: 2; }
+  .index { padding: 2px 6px; }
 }
 </style>

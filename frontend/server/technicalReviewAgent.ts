@@ -1,3 +1,4 @@
+import { compare, reviewConclusion } from '../src/views/customer-insights/reviewComparison'
 import { readModelJSON } from './reviewScreening'
 import Ajv2020 from 'ajv/dist/2020.js'
 import schema from '../../docs/poc/technical-review/schema.json' with { type: 'json' }
@@ -36,53 +37,8 @@ function byId<T extends { id: string }>(rows: T[]) {
   return map
 }
 
-type Bounds = { dimension: string; lo: number; hi: number; left: boolean; right: boolean }
-function bounds(value: ReviewValue | null): Bounds | undefined {
-  if (!value || (value.kind !== 'number' && value.kind !== 'range')) return
-  const unit = value.unit.normalize('NFKC').replace(/\s/g, '').replace(/um/g, 'μm')
-  const scale: Record<string, number> = { nm: 1, 'μm': 1000, mm: 1e6, 'Å': 0.1 }
-  const [base, time] = unit.split('/')
-  const factor = (scale[base] ?? 1) * (time === 's' ? 60 : 1)
-  const dimension = (scale[base] ? 'nm' : base) + (time ? '/' + (time === 's' ? 'min' : time) : '')
-  const raw = value.raw.normalize('NFKC').replace(/\s/g, '').replace(/um/g, 'μm')
-  const numbers = raw.match(/\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)?.map(Number) ?? []
-  if (!unit || unit.split('/').length > 2) return
-  // Some models express the structured value in the target unit. Recompute from the verbatim measurement.
-  const original = raw.match(/^(?:[<>]=?|[≤≥=])?(\d+(?:\.\d+)?)(nm|μm|mm|Å)(?:\/(min|s))?$/)
-  if (original && value.kind === 'number') {
-    const sourceFactor = scale[original[2]] * (original[3] === 's' ? 60 : 1)
-    check(Object.hasOwn(scale, base) && !!original[3] === !!time && (!time || ['min','s'].includes(time)) &&
-      Math.abs(Number(original[1]) * sourceFactor - value.value * factor) < 1e-8, '单位换算与原文不符')
-    if (original[2] !== base || original[3] !== time) {
-      return bounds({ ...value, value: Number(original[1]), unit: original[2] + (original[3] ? '/' + original[3] : '') })
-    }
-  }
-  if (unit !== '1' && !raw.endsWith(unit)) return
-  if (unit === '1' && /[%°a-zA-Zμ]/.test(raw)) return
-  if (value.kind === 'range') {
-    if (/^[-−]|±/.test(raw) || numbers.length !== 2 || numbers[0] !== value.low || numbers[1] !== value.high || value.low > value.high) return
-    return { dimension, lo: value.low * factor, hi: value.high * factor, left: value.low_inclusive, right: value.high_inclusive }
-  }
-  const op = { gt: '>', gte: '≥', lt: '<', lte: '≤', eq: '=' }[value.op]
-  const actual = raw.replace('>=','≥').replace('<=','≤').match(/[<>≥≤=]/)?.[0] ?? '='
-  if (numbers.length !== 1 || numbers[0] !== value.value || actual !== op || /[-±−]/.test(raw.replace(/[eE]-\d+/, ''))) return
-  const n = value.value * factor
-  return { dimension, lo: op === '<' || op === '≤' ? -Infinity : n, hi: op === '>' || op === '≥' ? Infinity : n,
-    left: op !== '>', right: op !== '<' }
-}
-
-function compare(target: ReviewValue | null, observed: ReviewValue | null) {
-  const t = bounds(target)
-  const o = bounds(observed)
-  if (!t || !o || t.dimension !== o.dimension) return 'undetermined'
-  if (o.hi < t.lo || o.lo > t.hi || (o.hi === t.lo && !(o.right && t.left)) ||
-    (o.lo === t.hi && !(o.left && t.right))) return 'outside'
-  if ((o.lo > t.lo || o.lo === t.lo && (!o.left || t.left)) &&
-    (o.hi < t.hi || o.hi === t.hi && (!o.right || t.right))) return 'within'
-  return 'overlap'
-}
-
 function normalizeValue(value: ReviewValue | null, basis: Metric['basis']) {
+  // A bare measured scalar has no inequality. Keep target operators mandatory.
   if (value && 'op' in value && String(value.kind) === value.op && ['eq','lt','lte','gt','gte'].includes(value.op)) {
     value.kind = 'number'
   }
@@ -95,7 +51,11 @@ function normalizeContract(report: AgentReview) {
   for (const metric of report.metrics) {
     normalizeValue(metric?.target, metric?.basis)
     if (Array.isArray(metric?.comparisons)) for (const row of metric.comparisons) {
-      normalizeValue(row?.observed, row?.basis)
+      const v = row?.observed
+      if (v?.kind === 'number' && v.op == null && typeof v.raw === 'string' &&
+        !/[<>≤≥±~～]/.test(v.raw) && typeof v.unit === 'string' &&
+        v.raw.trim() === String(v.value) + (v.unit === '1' ? '' : ' ' + v.unit)) v.op = 'eq'
+      normalizeValue(v, row?.basis)
     }
   }
   if (!Array.isArray(report.device_assessments)) return
@@ -152,8 +112,14 @@ function hasModel(text: string, model: string) {
   return !!escaped && new RegExp('(?:^|[^a-zA-Z0-9-])' + escaped + '(?![a-zA-Z0-9-])').test(normalized(text))
 }
 
+export function isOriginalEvidence(ref: KnowledgeReferenceLike) {
+  return !['summary', 'table_summary', 'image_caption'].includes(ref.chunk_type || '') &&
+    !/^\s*#{1,3}\s+Summary\s*(?:\r?\n|$)/i.test(ref.content || '')
+}
+
 export function parseAgentReview(output: string, demand: string, refs: KnowledgeReferenceLike[]) {
   // WeKnora expands inline citations to XML even inside a quoted JSON field.
+  refs = refs.filter(isOriginalEvidence)
   const payload = output.replace(/("chunk_id"\s*:\s*")<kb\s+[^<>]*?\bchunk_id="([\w-]+)"[^<>]*?\s*\/>"/g, '$1$2"')
   const report = readModelJSON(payload) as AgentReview
   if (typeof report?.title === 'string') report.title = report.title.trim()
@@ -198,6 +164,8 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
   for (const scope of scopes.values()) check(demand.includes(scope.quote), '工序引文不在需求中')
   for (const item of cases.values()) {
     const text = verify(item.citations)
+    const documents = new Set(item.citations.map(x => refs.find(r => r.id === x.chunk_id)?.knowledge_id))
+    check(documents.size === 1, '不同文档请分列案例，不能将同一型号的不同实验合为一次')
     check(!item.model || hasModel(text, item.model), '型号缺少原文')
   }
   const byChunk = new Map(refs.map(ref => [ref.id, ref]))
@@ -210,6 +178,11 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
       const sample = cases.get(c.case_id)
       const text = verify(c.citations)
       check(sample && (!c.observed || text.includes(c.observed.raw)), '案例或实测引文有误')
+      if (c.evidence_type === 'measurement' && c.observed) {
+        const documents = new Set(sample.citations.map(x => byChunk.get(x.chunk_id)?.knowledge_id))
+        check(c.citations.some(x => x.quote?.includes(c.observed!.raw) && documents.has(byChunk.get(x.chunk_id)?.knowledge_id)),
+          '型号与实测出处不一致，实测与案例来源不同，请按原始文档拆分案例')
+      }
       if (sample.model && models.size > 1 && c.observed) {
         const model = sample.model
         const documents = new Set(sample.citations.filter(source => hasModel(source.quote || '', model))
@@ -291,7 +264,7 @@ export function parseAgentReview(output: string, demand: string, refs: Knowledge
     const model = cases.get(c.case_id)?.model
     check(!model || assessed.has(JSON.stringify([m.scope_id, model])), '缺少设备评估')
   }
-  if (reduced.size) report.summary = '部分指标缺少同条件实测，需进一步验证。'
+  if (reduced.size) report.summary = reviewConclusion(report.metrics) || report.summary
   check(validate(report), '校验后报告格式无效')
   return { report, references: [...cited].map(({content, ...ref}) => ref) }
 }
@@ -326,6 +299,8 @@ title 仅根据 demand 生成简短中文标题，概括加工对象、工艺和
 10. target.raw 必须逐字截自同一 metrics[].quote，包含原比较符、数字、空格和单位，保留大小写及 ℃ 等原字符。observed.raw 必须逐字截自对应的实测引文。严禁用资料中规格表的写法替换 demand 原文。上下限含义不明确时按待核实处理。
 11. 同一份资料有多个型号时，每项实测引文只引用含对应型号和数值的那一行。没有可核实归属的数值不作该型号的实测。
 12. scope.conditions 只摘录 demand 明确给出的条件，严禁从资料补充。需求中明确点名但没有对应实测的型号列为 insufficient_evidence，case_ids=[]，该型号无证据的指标 comparison_ids=[]、status=no_evidence，不能把设备介绍作为空实测行。
+13. 同一型号的不同实验分列案例。一个案例只引用一份原始文档，实测引文也取自该文档。不得引用自动摘要。实测单值用 kind=number、op=eq，区间用 range，±值用 plus_minus。仅范围端点达到目标不代表整个区间满足。
+14. 逐项核对数值关系后再写总结。条件不全仍列出历史实测与原文，标记 partial 和 verify。questions 具体指出应复测的指标、需统一的测量方法及是否须在同一组样片验证。
 请直接提交 JSON。`
 
 export function splitSearchHit(hit: KnowledgeReferenceLike, chunks: KnowledgeReferenceLike[]): KnowledgeReferenceLike[] {

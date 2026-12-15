@@ -1,4 +1,4 @@
-import { reviewAgentName, reviewPrompt, reviewContract, reviewInstructions, parseAgentReview, splitSearchHit } from './technicalReviewAgent'
+import { isOriginalEvidence, reviewAgentName, reviewPrompt, reviewContract, reviewInstructions, parseAgentReview, splitSearchHit } from './technicalReviewAgent'
 import type { AgentResult } from '../src/views/customer-insights/agentReview'
 import { upstream, upstreamJSON, selectLibrary, readAnswer, RequestError, type Principal } from './insightsClient'
 import type { KnowledgeReferenceLike } from '../src/utils/referenceSources'
@@ -83,7 +83,7 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
     if (!Array.isArray(items)) return
     for (const item of items) {
       const id = item.chunk_id || item.id
-      if (!id || !item.knowledge_id || !ids.includes(item.knowledge_base_id || '') || (!item.content && !item.chunk_type?.startsWith('image_')) || refs.has(id)) continue
+      if (!isOriginalEvidence(item) || !id || !item.knowledge_id || !ids.includes(item.knowledge_base_id || '') || (!item.content && !item.chunk_type?.startsWith('image_')) || refs.has(id)) continue
       refs.set(id, { id, knowledge_id: item.knowledge_id, knowledge_base_id: item.knowledge_base_id,
         knowledge_filename: item.knowledge_filename, knowledge_title: item.knowledge_title, chunk_type: item.chunk_type, chunk_index: item.chunk_index,
         source_locators: item.source_locators, source_chunk_id: item.source_chunk_id, content: item.content })
