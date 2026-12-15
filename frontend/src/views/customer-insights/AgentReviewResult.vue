@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { resolveReferenceSource, type ReferenceSourceTarget } from '@/utils/referenceSources'
 import { deviceLabels, metricLabels, type AgentResult, type Citation } from './agentReview'
 
+const applicability = { comparable: '同条件可比', partial: '部分可比', unknown: '可比性待确认', incompatible: '条件不符' }
 const props = defineProps<{ result: AgentResult; inHistory?: boolean }>()
 const emit = defineEmits<{ source: [target: ReferenceSourceTarget] }>()
 const report = computed(() => props.result.report)
@@ -98,6 +99,7 @@ function open(citation: Citation) {
                 <small v-if="!device">{{ c.sample?.model }}</small> {{ ratio(c.basis, c.observed?.raw) }}{{ c.observed?.raw || '未量化' }}
                 <button v-for="(citation, i) in c.citations" :key="i" class="index" type="button"
                   :aria-label="row.name + ' 查看原文 ' + numberOf(citation)" @click="open(citation)">[{{ numberOf(citation) }}]</button>
+                <small v-if="result.evidenceReasons?.[c.id]" class="note">原文支持实测 · {{ applicability[c.comparability] }}</small>
                 <small v-if="c.citations.some(generated)" class="note">自动摘要，需核对原件</small>
                 <small v-else class="note">{{ numericalNote(row.target, c) }}</small>
               </div>
@@ -112,11 +114,15 @@ function open(citation: Citation) {
               <div v-else-if="!row.comparisons.length">该型号缺少此项对照资料。</div>
               <div v-for="c in row.comparisons" :key="c.id">
                 <strong>{{ [c.sample?.model, c.sample?.material, c.sample?.process, ...(c.sample?.conditions ?? [])].filter(Boolean).join(' · ') }}</strong>
-                <template v-if="c.observed?.raw.includes('±') && c.comparability === 'partial' && numericalNote(row.target, c)">
+                <template v-if="result.evidenceReasons?.[c.id]">
+                  <div>实测依据　{{ result.evidenceReasons[c.id] }}</div>
+                  <div>需求适用性　{{ applicability[c.comparability] }} · {{ c.reason }}</div>
+                </template>
+                <template v-else-if="c.observed?.raw.includes('±') && c.comparability === 'partial' && numericalNote(row.target, c)">
                   {{ numericalNote(row.target, c) }}。统计口径待确认，不能直接判断验收结果。
                 </template>
                 <template v-else>{{ c.reason }}</template>
-                <div v-for="(citation, i) in [...c.citations, ...(c.sample?.citations ?? [])]" :key="i">
+                <div v-for="(citation, i) in result.evidenceReasons ? c.citations : [...c.citations, ...(c.sample?.citations ?? [])]" :key="i">
                   <button @click="open(citation)">[{{ numberOf(citation) }}] {{ citation.kind === 'image' ? '查看原图' : '查看原文' }}</button>
                   {{ citation.quote }}
                 </div>

@@ -38,7 +38,7 @@ async function reviewPassages(principal: Principal, hits: KnowledgeReferenceLike
 }
 
 type Run = Awaited<ReturnType<typeof specialists>>
-type Finding = { unassessed?: boolean; id: string; metric: string; grade: 'A'|'B'|'C'|'D'; raw: string; reason: string
+type Finding = { reviewReason?: string; unassessed?: boolean; id: string; metric: string; kind: 'measurement'|'background'|'lead'; applicability?: Metric['comparisons'][number]['comparability']; raw: string; reason: string
   citation: Citation; model: string | null; ref: KnowledgeReferenceLike; group: Group }
 type Metric = AgentReview['metrics'][number]
 
@@ -125,13 +125,13 @@ async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, no
     if (!Array.isArray(value.rows)) throw Error('缺少rows')
     let invalid = false
     for (const row of value.rows) {
-      if (!row || row.grade === 'X') continue
+      if (!row) continue
       const index = passages.findIndex(p => p.source === row?.source)
       const ref = refs[index]
       const quote = ref && original(ref.content!, row.quote)
-      const measured = ['A','B'].includes(row.grade)
+      const measured = row.kind === 'measurement'
       const raw = measured && quote ? original(quote, row.raw) : ''
-      if (!quote || !['A','B','C','D'].includes(row.grade) || typeof row.reason !== 'string' ||
+      if (!quote || !['measurement','background','lead'].includes(row.kind) || typeof row.reason !== 'string' ||
           (measured && (!raw || !group.metrics.some(m => m.id === row.metric)))) {
         invalid = true
         continue
@@ -144,10 +144,10 @@ async function assess(group: Group, refs: KnowledgeReferenceLike[], run: Run, no
         ? f.metric === row.metric && f.raw === raw : !f.raw))) continue
       const model = typeof row.model === 'string' && row.model && ref.content!.includes(row.model) ? row.model : null
       const citation: Citation = { chunk_id: ref.id!, quote, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
-      findings.push({ id: '', metric: row.metric, grade: row.grade, reason: row.reason, raw, model, citation, ref, group })
+      findings.push({ id: '', metric: row.metric, kind: row.kind, reason: row.reason, raw, model, citation, ref, group })
     }
     if (!findings.length && passages.length && !last) {
-      throw Error('重新检查材料与工艺相关的正文。没有实测时，形貌描述、工艺对比、会议课题仍可作为C/D引用，请摘录原文短句。确实无关才返回空数组。')
+      throw Error('重新检查材料与工艺相关的正文。没有实测时，形貌描述、工艺对比、会议课题仍可作为background或lead引用，请摘录原文短句。确实无关才返回空数组。')
     }
     if (invalid && !last) throw Error('请逐字摘录短句，禁止省略、拼接，核对source和metric编号，raw须包含于quote。')
     if (invalid) notices.add('有候选资料未通过原文校验，已排除。')
@@ -169,6 +169,7 @@ function assemble(demand: string, groups: Group[], findings: Finding[], question
     scopes: [], cases: [], metrics: [], questions: questions.map(text => ({ text, metric_ids: [] })), device_assessments: [], summary: '',
   }
   const background: AgentResult['background'] = []
+  const evidenceReasons: Record<string, string> = {}
   const basis = { object: null, method: null, numerator: null, denominator: null, conditions: [] }
   for (const group of groups) {
     const { process, material, conditions } = group
@@ -177,12 +178,13 @@ function assemble(demand: string, groups: Group[], findings: Finding[], question
     for (const { id, name, quote, raw } of group.metrics) {
       const target = raw ? reading(raw) : null
       const comparisons: Metric['comparisons'] = []
-      for (const f of findings.filter(f => f.metric === id && ['A','B'].includes(f.grade))) {
+      for (const f of findings.filter(f => f.metric === id && f.kind === 'measurement')) {
         const observed = reading(f.raw)
+        evidenceReasons['V' + f.id] = f.reason
         const citations = [f.citation]
         report.cases.push({ id: f.id, model: f.model, process, material: material || null, conditions: [], citations })
         comparisons.push({ id: 'V' + f.id, case_id: f.id, observed, basis, citations, evidence_type: 'measurement',
-          comparability: f.grade === 'A' ? 'comparable' : 'partial', numeric_relation: compare(target, observed), reason: f.reason })
+          comparability: f.applicability ?? 'unknown', numeric_relation: f.applicability === 'incompatible' ? 'undetermined' : compare(target, observed), reason: f.reviewReason || f.reason })
       }
       report.metrics.push({ id, scope_id, name, key: name, original_term: quote, quote, target, basis: { ...basis, conditions },
         comparisons, status: status(comparisons), reason: comparisons.length ? '按原始记录逐项核对，分项结果不能证明同时满足。' : '未找到同对象、同指标的可核对实测记录。' })
@@ -199,11 +201,11 @@ function assemble(demand: string, groups: Group[], findings: Finding[], question
         assessment: metric_results.some(m => m.status === 'not_met') ? 'gap' : 'needs_validation', summary: '需按同组样片验证全部指标。' })
     }
   }
-  for (const { grade, reason, citation } of findings) {
-    if (grade === 'C' || grade === 'D') background.push({ grade, reason, citation })
+  for (const { kind, reviewReason, reason, citation } of findings) {
+    if (kind !== 'measurement') background.push({ grade: kind === 'lead' ? 'D' : 'C', reason: reviewReason || reason, citation })
   }
   report.summary = reviewConclusion(report.metrics) || '分项实测满足，需核对同一组样片能否同时满足。'
-  return { report, background }
+  return { report, background, evidenceReasons }
 }
 
 export async function generateAgentReview(principal: Principal, input: ReviewRequest): Promise<AgentResult> {
@@ -217,11 +219,11 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
     const rows = await assess(group, refs, run, notices)
     findings.push(...rows)
     // Give the reviewer a bounded, independent look at omitted literature.
-    // Only explicit C/D decisions can retain a native excerpt, never a reading.
+    // Such excerpts cannot be promoted to measurements.
     if (!rows.length) {
       for (const ref of refs.slice(0, 3)) {
         const citation: Citation = { chunk_id: ref.id!, quote: ref.content!, kind: ref.chunk_type?.startsWith('image_') ? 'image' : 'text' }
-        findings.push({ id: '', metric: '', raw: '', grade: 'C', model: null, citation, ref, group, reason: '', unassessed: true })
+        findings.push({ id: '', metric: '', raw: '', kind: 'background', model: null, citation, ref, group, reason: '', unassessed: true })
       }
     }
   }
@@ -232,16 +234,13 @@ export async function generateAgentReview(principal: Principal, input: ReviewReq
     const accepted: Finding[] = []
     for (const f of findings) {
       const decision = value.decisions.find(d => d?.id === f.id)
-      const order = ['A','B','C','D','X']
-      if (!decision || !order.includes(decision.grade)) {
-        if (!last) throw Error('请完整复核每个F编号')
-        notices.add('部分候选未获复核，已排除。')
+      if (typeof decision?.supported !== 'boolean' || typeof decision.reason !== 'string' || !decision.reason.trim() ||
+          !['comparable','partial','unknown','incompatible'].includes(decision.applicability)) {
+        if (!last) throw Error('逐项提供F编号、布尔值supported、applicability和reason，不能用等级代替。')
+        notices.add('部分候选未获完整复核，已排除。')
         continue
       }
-      if (decision.grade === 'X') continue
-      if (f.unassessed && (!['C','D'].includes(decision.grade) || typeof decision.reason !== 'string' || !decision.reason.trim())) continue
-      const grade = order.indexOf(decision.grade) > order.indexOf(f.grade) ? decision.grade : f.grade
-      accepted.push({ ...f, grade, reason: typeof decision.reason === 'string' && decision.reason.trim() ? decision.reason : f.reason })
+      if (decision.supported) accepted.push({ ...f, applicability: decision.applicability, reviewReason: decision.reason })
     }
     const questions = value.questions.filter(q => typeof q === 'string' && q.trim() && supportedQuestion(q, input.demand)).slice(0,3)
     if (!questions.length) questions.push('请在同一组样片上按需求原文逐项量测，并记录设备、工艺条件及统计口径。')

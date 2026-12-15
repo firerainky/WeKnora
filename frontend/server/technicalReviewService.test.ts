@@ -55,6 +55,8 @@ test('platform provisions flat specialists, routes per group, retries only the f
   const agents: any[] = []
   let calls = 0
   let emptyFilm = false
+  let applicability = 'partial'
+  let supported = true
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
     const path = url.pathname.slice('/api/v1'.length)
     const body = JSON.parse(String(init.body || '{}'))
@@ -72,16 +74,20 @@ test('platform provisions flat specialists, routes per group, retries only the f
     }
     if (path === '/sessions') return ok({ id: 'session' })
     if (path === '/knowledge-chat/session') {
-      const { data } = JSON.parse(body.query)
+      const { data, instructions } = JSON.parse(body.query)
+      assert.ok(!instructions.includes('measurement'))
+      const system = agents.find(a => a.id === body.agent_id).config.system_prompt
+      if (body.agent_id === 'ULVAC 技术复核专家') assert.match(system, /supported.*applicability/s)
+      if (body.agent_id.endsWith('工艺专家')) assert.match(system, /measurement/)
       assert.equal(body.agent_enabled, false)
       assert.equal(body.web_search_enabled, false)
-      const row = { metric: 'R1', source: 'E1', quote: chunks[0].content, raw: '1762 nm/min', grade: 'B', reason: '历史记录' }
+      const row = { metric: 'R1', source: 'E1', quote: chunks[0].content, raw: '1762 nm/min', kind: 'measurement', reason: '历史记录' }
       const responses = {
         'ULVAC 工艺需求解析专家': { decision: 'ready', subject: 'InP', goal: '速率≥2 μm/min', groups },
         'ULVAC 技术资料检索专家': { queries: [data.group?.material] },
         'ULVAC 刻蚀工艺专家': { rows: [row, { ...row, source: 'E3', quote: chunks[2].content, raw: '10 nm/min' }] },
-        'ULVAC 成膜工艺专家': { rows: emptyFilm ? [] : [{ grade: 'C', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
-        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', grade: 'A' }, { id: 'F2', grade: 'C', reason: '相关论文' }], questions: ['核对温度'] },
+        'ULVAC 成膜工艺专家': { rows: emptyFilm ? [] : [{ kind: 'background', source: 'E1', quote: chunks[1].content, reason: '相关论文' }] },
+        'ULVAC 技术复核专家': { decisions: [{ id: 'F1', supported, applicability, reason: '适用性复核' }, { id: 'F2', supported: true, applicability: 'unknown', reason: '相关论文' }], questions: ['核对温度'] },
       }
       const final_content = body.agent_id === 'ULVAC 刻蚀工艺专家' && calls++ ? '{"rows":[]}' : JSON.stringify(responses[body.agent_id])
       return new Response('data: ' + JSON.stringify({ response_type: 'complete', data: { final_content } }) + '\n\n')
@@ -100,6 +106,8 @@ test('platform provisions flat specialists, routes per group, retries only the f
     ...result.report.metrics[0].comparisons[0], observed: reading('WIW ±4.04%'),
   }), /若统计口径一致，超出上限 2.04/)
   assert.equal(result.background?.length, 1)
+  assert.equal(result.evidenceReasons?.VF1, '历史记录')
+  assert.equal(result.report.metrics[0].comparisons[0].reason, '适用性复核')
   const validate = new Ajv2020({ strict: false }).compile(schema)
   assert.ok(validate(result.report), JSON.stringify(validate.errors))
   emptyFilm = true
@@ -108,6 +116,21 @@ test('platform provisions flat specialists, routes per group, retries only the f
   assert.equal(recovered.stages?.filter(s => s.name === '成膜工艺专家').length, 2)
   assert.equal(recovered.background?.[0].citation.quote, chunks[1].content)
   assert.equal(recovered.report.metrics[1].comparisons.length, 0)
+  for (const [level, expected] of [['incompatible','verify'], ['unknown','verify'], ['comparable','not_met']]) {
+    calls = 0
+    applicability = level
+    const review = await generateAgentReview(principal, { demand, title: 'test' })
+    const metric = review.report.metrics[0]
+    assert.equal(metric.status, expected)
+    assert.equal(metric.comparisons[0].observed?.raw, '1762 nm/min')
+    assert.equal(metric.comparisons[0].comparability, level)
+    assert.ok(validate(review.report), JSON.stringify(validate.errors))
+  }
+  calls = 0
+  supported = false
+  const rejected = await generateAgentReview(principal, { demand, title: 'test' })
+  assert.equal(rejected.report.metrics[0].comparisons.length, 0)
+  assert.equal(rejected.report.metrics[0].status, 'no_evidence')
   chunks[1].content = 'changed'
   await assert.rejects(checkAgentSources(principal, result))
 })
