@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import ReviewInsightsPanel from './ReviewInsightsPanel.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -16,8 +17,9 @@ import {
   archivedResearchCollaborations, normalizeResearchMetrics, researchDashboardPath, researchMetricLabel, researchVerificationPlans, type ResearchDashboardEvidence, type ResearchDashboardState,
 } from './researchDashboard'
 
-const dashboardRoute = { name: 'customerResearchDashboard' }
-const details = (section: string, id?: string) => ({ name: 'customerResearchDashboardDetail', params: { section, id } })
+const insightPage = useInsightPage()
+const dashboardRoute = { name: insightPage('customerResearchDashboard') }
+const details = (section: string, id?: string) => ({ name: insightPage('customerResearchDashboardDetail'), params: { section, id } })
 const auth = useAuthStore()
 const route = useRoute()
 const state = ref<ResearchDashboardState>({ snapshot: null, job: null })

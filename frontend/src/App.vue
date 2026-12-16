@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { takeLoginDestination } from '@/utils/insightEntry'
 import { computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -124,7 +125,7 @@ const persistOIDCLoginResponse = async (response: any) => {
   }
 
   await nextTick()
-  router.replace(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
+  router.replace(authStore.hasValidTenant ? takeLoginDestination() : '/onboarding/workspace')
 }
 
 const handleGlobalOIDCCallback = async () => {

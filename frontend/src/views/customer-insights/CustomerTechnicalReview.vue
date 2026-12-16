@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -25,6 +26,7 @@ import { listQueuedReviewOutcomes, queueReviewOutcome, removeQueuedReviewOutcome
 import type { SalesReport } from './salesReports'
 import type { SemiconLead } from './semiconLeads'
 
+const insightPage = useInsightPage()
 const props = defineProps<{
   company?: ArchivedCompany
   snapshotId?: string
@@ -339,7 +341,7 @@ async function buildReview() {
 
 <template>
   <div class="review-page">
-    <RouterLink v-if="route.query.from === 'list'" class="source-link" :to="{name:'customerInsights',query:{tab:'trends',view:'list'}}">返回档案需求清单</RouterLink>
+    <RouterLink v-if="route.query.from === 'list'" class="source-link" :to="{name:insightPage('customerInsights'),query:{tab:'trends',view:'list'}}">返回档案需求清单</RouterLink>
     <section v-if="detail" class="review-card" aria-labelledby="review-detail-heading">
       <button type="button" class="source-link" @click="detail = undefined; previewError = ''">返回技术评估列表</button>
       <h2 id="review-detail-heading" ref="detailHeading" tabindex="-1">{{ detail.title }}</h2>
@@ -349,7 +351,7 @@ async function buildReview() {
         <template v-if="detail.process"> · {{ detail.process === 'etching' ? '刻蚀' : '成膜' }}</template>
       </p>
       <router-link v-if="detail.kind === 'demand' && detail.linkedDemand && !detail.legacyProcess" class="source-link"
-        :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: detail.linkedSnapshot, demand: detail.linkedDemand } }">核对需求并重新评估</router-link>
+        :to="{ name: insightPage('customerInsightTechnicalReview'), query: { snapshot: detail.linkedSnapshot, demand: detail.linkedDemand } }">核对需求并重新评估</router-link>
       <p v-if="detail.legacyProcess" class="muted">历史简版报告仅列出当时选用的资料。未列出实测值的指标可重新评估。</p>
       <details class="review-original" :open="!agentResult && !result && !workbookCases.length">
         <summary>查看本次登记的需求</summary>
@@ -369,7 +371,7 @@ async function buildReview() {
       <h2>技术可行性评估</h2>
       <form @submit.prevent="buildReview">
         <template v-if="fromTrend">
-          <router-link class="source-link" :to="{ name: 'customerInsights', query: { tab: 'trends' } }">返回需求分析</router-link>
+          <router-link class="source-link" :to="{ name: insightPage('customerInsights'), query: { tab: 'trends' } }">返回需求分析</router-link>
           <p v-if="draftError" class="error" role="alert">{{ draftError }}</p>
           <p v-else-if="!draft" role="status">正在读取技术要求…</p>
           <template v-else>
@@ -434,7 +436,7 @@ async function buildReview() {
               </select>
             </label>
           </div>
-          <RouterLink class="source-link" :to="{name:'customerInsights',query:{tab:'trends',view:'list'}}">从客户档案选择需求 →</RouterLink>
+          <RouterLink class="source-link" :to="{name:insightPage('customerInsights'),query:{tab:'trends',view:'list'}}">从客户档案选择需求 →</RouterLink>
           <label class="manual-text">
             <span>需求原文</span>
             <textarea v-model="manualText" required maxlength="30000" rows="6"

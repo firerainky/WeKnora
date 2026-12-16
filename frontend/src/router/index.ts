@@ -1,3 +1,5 @@
+import { insightRoutes } from './insightRoutes'
+import { rememberInsightEntry, takeLoginDestination } from '../utils/insightEntry'
 import { createRouter, createWebHistory } from 'vue-router'
 import { defineComponent } from 'vue'
 import type { RouteLocationNormalized } from 'vue-router'
@@ -45,6 +47,7 @@ function hasPendingOIDCCallback() {
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    ...insightRoutes(true),
     {
       path: "/",
       redirect: "/platform/knowledge-bases",
@@ -109,34 +112,7 @@ const router = createRouter({
           component: SettingsRouteOutlet,
           meta: { requiresInit: true, requiresAuth: true }
         },
-        {
-          path: "customer-insights",
-          name: "customerInsights",
-          component: () => import("../views/customer-insights/CustomerInsights.vue"),
-        },
-        {
-          path: "customer-insights/technical-review",
-          alias: "customer-insights/solution",
-          name: "customerInsightTechnicalReview",
-          component: () => import("../views/customer-insights/CustomerInsights.vue"),
-        },
-        {
-          path: "customer-insights/etching-experiments",
-          name: "etchingExperiments",
-          component: () => import("../views/customer-insights/EtchingExperiments.vue"),
-        },
-        {
-          path: "customer-insights/research",
-          alias: "customer-insights/research-v2",
-          name: "customerResearchDashboard",
-          component: () => import("../views/customer-insights/ResearchDashboard.vue"),
-        },
-        {
-          path: "customer-insights/research/:section/:id?",
-          alias: "customer-insights/research-v2/:section/:id?",
-          name: "customerResearchDashboardDetail",
-          component: () => import("../views/customer-insights/ResearchDashboard.vue"),
-        },
+        ...insightRoutes(false),
         {
           path: "knowledge-bases",
           name: "knowledgeBaseList",
@@ -330,8 +306,8 @@ router.beforeEach(async (to, from, next) => {
     return
   }
 
-  if (to.name === 'customerInsights' && to.query.tab === 'research') {
-    next({ name: 'customerResearchDashboard', replace: true })
+  if ((to.name === 'customerInsights' || to.name === 'ucip-customerInsights') && to.query.tab === 'research') {
+    next({ name: to.meta.standaloneInsights ? 'ucip-customerResearchDashboard' : 'customerResearchDashboard', replace: true })
     return
   }
 
@@ -360,7 +336,7 @@ router.beforeEach(async (to, from, next) => {
       }
     }
     if (authStore.hasValidTenant) {
-      next('/platform/knowledge-bases')
+      next(takeLoginDestination())
     } else {
       next()
     }
@@ -371,7 +347,7 @@ router.beforeEach(async (to, from, next) => {
   if (to.meta.requiresAuth === false || to.meta.requiresInit === false) {
     // 如果已登录用户访问登录页面，重定向到知识库列表页面
     if (to.path === '/login' && authStore.isLoggedIn) {
-      next(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
+      next(authStore.hasValidTenant ? takeLoginDestination() : '/onboarding/workspace')
       return
     }
     next()
@@ -383,6 +359,7 @@ router.beforeEach(async (to, from, next) => {
     if (!authStore.isLoggedIn) {
       const restored = await hydrateSessionFromToken(authStore)
       if (restored) {
+        if (to.meta.standaloneInsights && !authStore.hasValidTenant) rememberInsightEntry(to.fullPath)
         next(
           !authStore.hasValidTenant && to.meta.requiresTenant !== false
             ? '/onboarding/workspace'
@@ -406,12 +383,14 @@ router.beforeEach(async (to, from, next) => {
           // Auto-setup may be unavailable outside the native Lite shell.
         }
       }
+      if (to.meta.standaloneInsights) rememberInsightEntry(to.fullPath)
       next('/login')
       return
     }
   }
 
   if (to.meta.requiresTenant !== false && !authStore.hasValidTenant) {
+    if (to.meta.standaloneInsights) rememberInsightEntry(to.fullPath)
     next('/onboarding/workspace')
     return
   }

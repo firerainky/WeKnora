@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import { computed, ref, watch } from 'vue'
 import type { ArchivedCompany } from './customerArchive'
 import { visibleDemandConditions } from './customerDemands'
@@ -7,6 +8,7 @@ import { listTopicReviews, reviewHistoryLabels, type TopicReview } from './techn
 import type { SalesReport } from './salesReports'
 import type { SemiconLead } from './semiconLeads'
 
+const insightPage = useInsightPage()
 const props = defineProps<{ companies: ArchivedCompany[]; snapshotId: string; directory?: boolean }>()
 defineEmits<{ source: [row: SalesReport | SemiconLead] }>()
 const filter = ref('')
@@ -90,7 +92,7 @@ watch([filter, category, focus], () => { limit.value = 15 })
     <ul v-if="rows.length" class="demand-list">
       <li v-for="{ id,company,topic,route,date,query,review,conditions } in rows.slice(0, limit)" :key="id" class="demand-entry">
         <div class="meta">
-          <RouterLink v-if="directory" :to="{name: 'customerInsights', query: {customer: company.key}}">{{ company.name }}</RouterLink>
+          <RouterLink v-if="directory" :to="{name: insightPage('customerInsights'), query: {customer: company.key}}">{{ company.name }}</RouterLink>
           <span v-if="date">{{ date }}</span>
           <span class="tag" :class="{ ready: route === '可评估' }">{{ route }}</span>
         </div>
@@ -112,10 +114,10 @@ watch([filter, category, focus], () => { limit.value = 15 })
               <p v-if="record.nextAction">计划跟进　{{ record.nextAction }}</p>
             </div>
           </details>
-          <RouterLink v-if="review" :to="{name: 'customerInsightTechnicalReview',query:{...query,review:review.id}}">
+          <RouterLink v-if="review" :to="{name: insightPage('customerInsightTechnicalReview'),query:{...query,review:review.id}}">
             最近评估 · {{ reviewHistoryLabels[review.status] }} ↗
           </RouterLink>
-          <RouterLink v-if="topic.records.length && route !== '商务跟进'" :to="{name:'customerInsightTechnicalReview',query}">
+          <RouterLink v-if="topic.records.length && route !== '商务跟进'" :to="{name:insightPage('customerInsightTechnicalReview'),query}">
             {{ route === '可评估' ? (review ? '重新评估' : '发起评估') : '补充技术要求' }} →
           </RouterLink>
         </div>

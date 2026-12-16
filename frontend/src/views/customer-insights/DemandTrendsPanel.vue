@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import { applyTrendReview } from './trendReview'
 import TrendEvidence from './TrendEvidence.vue'
 import { computed, ref, watch } from 'vue'
@@ -13,6 +14,7 @@ import {
   type TrendSource,
 } from './demandTrends'
 
+const insightPage = useInsightPage()
 const props = defineProps<{
   state: TrendState
   loading: boolean
@@ -341,11 +343,11 @@ watch(filtered, () => {
             ><small>{{ rows[0].item.source.date || '日期不详' }}</small>
           </summary>
           <router-link v-if="!preview && state.reviews?.[rows[0].demandId]" class="link"
-            :to="{ name: 'customerInsightTechnicalReview', query: { review: state.reviews[rows[0].demandId] } }">
+            :to="{ name: insightPage('customerInsightTechnicalReview'), query: { review: state.reviews[rows[0].demandId] } }">
             查看评估
           </router-link>
           <router-link v-else-if="!preview && layer === 'technical' && rows[0].customerId && snapshot"
-            class="link" :to="{ name: 'customerInsightTechnicalReview', query: { snapshot: snapshot.id, demand: rows[0].demandId } }">
+            class="link" :to="{ name: insightPage('customerInsightTechnicalReview'), query: { snapshot: snapshot.id, demand: rows[0].demandId } }">
             核对需求并发起评估
           </router-link>
           <article v-for="r in rows" :key="r.item.id">

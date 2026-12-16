@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import { computed, onMounted, ref } from 'vue'
 import { get } from '@/utils/request'
 import { metricLabels } from './agentReview'
 import { researchDashboardPath } from './researchDashboard'
 import { reviewActions, type ReviewInsights } from './reviewInsights'
 
+const insightPage = useInsightPage()
 const result = ref<ReviewInsights>()
 const failed = ref(false)
 const status = ref('')
@@ -30,7 +32,7 @@ onMounted(load)
     <template v-else>
       <p v-if="result.hidden">有 {{ result.hidden }} 份评估报告无法核验引用，已从统计中排除。</p>
       <p v-if="!result.reviewed">当前需求版本暂无可汇总的完整评估报告。
-        <RouterLink :to="{ name: 'customerInsights', query: { tab: 'trends' } }">从明确技术需求发起评估</RouterLink>
+        <RouterLink :to="{ name: insightPage('customerInsights'), query: { tab: 'trends' } }">从明确技术需求发起评估</RouterLink>
       </p>
       <template v-else>
         <p>按当前需求版本每个事项最近一次完成的评估汇总，共 {{ result.reviewed }} 项。按材料、工艺和指标同名归组，客户数按组去重。请逐条核对不同目标和实测条件。</p>
@@ -46,7 +48,7 @@ onMounted(load)
             <small>全组 {{ topic.customers }} 家客户 · 当前 {{ topic.signals.length }} 条</small>
           </summary>
           <article v-for="(item, j) in topic.signals" :key="j">
-            <RouterLink :to="{ name: 'customerInsightTechnicalReview', query: { review: item.reviewId } }">{{ item.company }} · 查看评估 ↗</RouterLink>
+            <RouterLink :to="{ name: insightPage('customerInsightTechnicalReview'), query: { review: item.reviewId } }">{{ item.company }} · 查看评估 ↗</RouterLink>
             <p>{{ item.target }}</p>
             <p v-if="item.readings.length">实测记录　{{ item.readings.join('；') }}</p>
             <strong>{{ metricLabels[item.status] }}</strong> · {{ reviewActions[item.status] }}

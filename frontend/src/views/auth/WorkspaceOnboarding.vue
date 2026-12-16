@@ -68,6 +68,7 @@
 </template>
 
 <script setup lang="ts">
+import { takeLoginDestination } from '@/utils/insightEntry'
 import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import CreateTenantDialog from '@/components/CreateTenantDialog.vue'
@@ -102,17 +103,24 @@ onMounted(async () => {
   await loadPolicy()
 })
 
+// Tenant creation and the tenant watcher can both finish onboarding.
+let destination: string | undefined
+function enterWorkspace() {
+  destination ??= takeLoginDestination()
+  return router.replace(destination)
+}
+
 watch(
   () => authStore.hasValidTenant,
   (ready) => {
-    if (ready) router.replace('/platform/knowledge-bases')
+    if (ready) enterWorkspace()
   },
 )
 
 async function onTenantCreated(tenant: TenantInfo) {
   await authStore.refreshFromAuthMe()
   authStore.setSelectedTenant(tenant.id, tenant.name)
-  await router.replace('/platform/knowledge-bases')
+  await enterWorkspace()
 }
 
 async function handleLogout() {

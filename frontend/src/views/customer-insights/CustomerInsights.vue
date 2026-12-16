@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { batchQueryKnowledge, knowledgeSemanticSearch, listKnowledgeBases, listKnowledgeFiles, previewKnowledgeFile } from '@/api/knowledge-base'
@@ -26,6 +27,7 @@ import type { TrendSource, TrendState } from './demandTrends'
 import { researchQuery, researchTargetBreakdown, sharedResearchIssues, sharedResearchSignals, type ResearchIssue, type ResearchState } from './researchIssues'
 import { checkResearchCoverage, type ResearchCoverage } from './researchMetrics'
 
+const insightPage = useInsightPage()
 const trendPath = `${archivePath}/trends`
 const researchPath = `${archivePath}/research`
 type SourceKind = keyof typeof sourceNames
@@ -96,7 +98,7 @@ let trendsTimer: ReturnType<typeof setTimeout> | undefined
 let trendsVersion = 0
 let briefRequest: AbortController | undefined
 
-const isReviewPage = computed(() => route.name === 'customerInsightTechnicalReview')
+const isReviewPage = computed(() => route.name === insightPage('customerInsightTechnicalReview'))
 const showLegacyComparisonHistory = computed(() => isReviewPage.value && route.query.review === 'process')
 const selectedCompanyKey = computed(() => typeof route.query.customer === 'string' ? route.query.customer : '')
 const isManualReview = computed(() => isReviewPage.value && (!selectedCompanyKey.value || showLegacyComparisonHistory.value))
@@ -187,18 +189,18 @@ const rowLocate = computed<SourceLocateRequest | undefined>(() => {
 function showCustomerTab(view: 'profile' | 'brief' | 'review') {
   const query = { customer: selectedCompanyKey.value, source: route.query.source, view: view === 'brief' ? 'brief' : undefined }
   if (view === 'review' || isReviewPage.value) {
-    void router.push({ name: view === 'review' ? 'customerInsightTechnicalReview' : 'customerInsights', query })
+    void router.push({ name: view === 'review' ? insightPage('customerInsightTechnicalReview') : insightPage('customerInsights'), query })
     return
   }
-  void router.replace({ name: 'customerInsights', query })
+  void router.replace({ name: insightPage('customerInsights'), query })
 }
 
 function showDirectory(view: DirectoryView) {
-  void router.push({ name: 'customerInsights', query: view === 'all' ? {} : { source: view } })
+  void router.push({ name: insightPage('customerInsights'), query: view === 'all' ? {} : { source: view } })
 }
 
 function openTopic(id?: string) {
-  void router.push({ name: 'customerInsights', query: { tab: 'research', topic: id } })
+  void router.push({ name: insightPage('customerInsights'), query: { tab: 'research', topic: id } })
 }
 
 function sourceLoadMessage(error: unknown, operation: string) {
@@ -786,8 +788,8 @@ onBeforeUnmount(() => {
       <template v-else-if="activeTab === 'trends'">
         <p v-if="previewError" role="alert">{{ previewError }}</p>
         <nav class="analysis-tabs" aria-label="需求分析视图">
-          <RouterLink :aria-current="route.query.view !== 'list' ? 'page' : undefined" :to="{name:'customerInsights',query:{tab:'trends'}}">需求趋势</RouterLink>
-          <RouterLink :aria-current="route.query.view === 'list' ? 'page' : undefined" :to="{name:'customerInsights',query:{tab:'trends',view:'list'}}">档案需求清单</RouterLink>
+          <RouterLink :aria-current="route.query.view !== 'list' ? 'page' : undefined" :to="{name:insightPage('customerInsights'),query:{tab:'trends'}}">需求趋势</RouterLink>
+          <RouterLink :aria-current="route.query.view === 'list' ? 'page' : undefined" :to="{name:insightPage('customerInsights'),query:{tab:'trends',view:'list'}}">档案需求清单</RouterLink>
         </nav>
         <section v-if="route.query.view === 'list'" class="ucip-panel card">
           <p v-if="archiveError" role="alert">{{ archiveError }}</p>
@@ -1006,7 +1008,7 @@ onBeforeUnmount(() => {
         <p v-if="archiveError" class="archive-alert" role="alert">{{ archiveError }}</p>
         <p v-if="previewError" class="archive-alert" role="alert">{{ previewError }}</p>
         <div v-if="selectedCompany && customerProfile" class="customer-profile">
-          <RouterLink class="archive-back" :to="{ name: 'customerInsights', query: { source: route.query.source } }">
+          <RouterLink class="archive-back" :to="{ name: insightPage('customerInsights'), query: { source: route.query.source } }">
             <t-icon name="arrow-left" aria-hidden="true" /> 返回客户列表
           </RouterLink>
           <section class="ucip-panel profile-overview" aria-labelledby="profile-name">
@@ -1152,7 +1154,7 @@ onBeforeUnmount(() => {
               </div>
               <ul class="customer-list">
                 <li v-for="{ company, progress, followUp, reviewCount } in directoryRows" :key="company.key">
-                  <RouterLink class="customer-row" :to="{ name: 'customerInsights', query: { customer: company.key, source: route.query.source } }">
+                  <RouterLink class="customer-row" :to="{ name: insightPage('customerInsights'), query: { customer: company.key, source: route.query.source } }">
                     <span class="customer-name">
                       <span class="company-mark" aria-hidden="true">{{ company.name.slice(0, 1).toUpperCase() }}</span>
                       <span class="directory-identity">

@@ -1,3 +1,25 @@
+/* Standalone pages have no platform flex container to constrain scrolling. */
+#app > .ucip-page { height: 100%; }
+.ucip-page .ucip-heading, .ucip-page .ucip-account, .ucip-page .ucip-open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ucip-page .ucip-heading { flex-wrap: wrap; justify-content: space-between; }
+.ucip-page .ucip-account { color: var(--muted); }
+.ucip-page .ucip-open, .ucip-page .ucip-account button {
+  color: var(--ucip-accent);
+  font: inherit;
+  text-decoration: none;
+  background: var(--surface);
+  border: 1px solid var(--ucip-line);
+  border-radius: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  gap: 6px;
+}
+.ucip-page .ucip-open:hover, .ucip-page .ucip-account button:hover { background: var(--ucip-tint); }
+
 .ucip-page {
   --ink: var(--td-text-color-primary);
   --muted: var(--td-text-color-secondary);

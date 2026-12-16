@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useInsightPage } from '@/router/insightRoutes'
 import { computed, ref, watch } from 'vue'
 import type { ResearchDashboardSnapshot, ResearchDashboardTopic, ResearchDashboardFinding } from './researchDashboard'
 
+const insightPage = useInsightPage()
 const props = defineProps<{
   snapshot: ResearchDashboardSnapshot
   topics: ResearchDashboardTopic[]
@@ -9,7 +11,7 @@ const props = defineProps<{
   collaborations: ResearchDashboardFinding[]
   brief: ResearchDashboardFinding[]
 }>()
-const details = (section: string, id?: string) => ({ name: 'customerResearchDashboardDetail', params: { section, id } })
+const details = (section: string, id?: string) => ({ name: insightPage('customerResearchDashboardDetail'), params: { section, id } })
 const search = ref('')
 const tab = ref('全部课题')
 const cell = ref('')

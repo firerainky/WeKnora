@@ -6,6 +6,7 @@
  * axios interceptor; both planes call {@link refreshAccessTokenShared}.
  */
 
+import { rememberInsightEntry } from './insightEntry'
 import { getApiBaseUrl } from './api-base'
 
 const AUTH_STORAGE_KEYS = [
@@ -101,6 +102,8 @@ export function redirectToLogin() {
   const loginPath = `${getApiBaseUrl()}/login`
   if (window.location.pathname === loginPath) return
   if (isEmbedPage()) return
+  const { pathname, search, hash } = window.location
+  rememberInsightEntry(pathname.slice(getApiBaseUrl().length) + search + hash)
   window.location.href = loginPath
 }
 
